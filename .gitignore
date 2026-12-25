@@ -1,25 +1,27 @@
-# Local launcher (not committed to git)
-start/
-/start/
-
-# Dependencies & Build Outputs
-frontend/node_modules/
-frontend/dist/
-backend/target/
-
-# SQLite Database Files
+node_modules/
+dist/
+target/
+*.tsbuildinfo
 *.db
 *.db-shm
 *.db-wal
-
-# Environment & Local Secrets
+*.log
+*.jar
+*.zip
+*.mp4
+*.exe
 .env
 .env.local
 .env.*.local
-
-# IDE & OS
 .idea/
 .vscode/
-*.iml
-.DS_Store
-Thumbs.db
+/TEMP/
+/WORKLOG.md
+/XCWeb/
+/start/
+/XCWeb-Submission/start/
+/backend/src/main/resources/static/
+/XCWeb-Submission/backend/src/main/resources/static/
+/docs/作品介绍文档.md
+/docs/作品介绍文档.html
+/docs/作品介绍文档.pdf
