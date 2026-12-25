@@ -1,196 +1,159 @@
-# XCWeb（Xtreme Cognitive Web）
+# XCWeb
 
-> **智启未来 · 面向 AI-Native 交互场景的 Web 对话与智能体平台**  
-> **Electric Cyber Blue 视觉系统 · 四级角色配额防刷 · 深度思考与智能体管线 · 端侧轻量 RAG**
+> **智启未来 · Xiude & CaYPt 联合研发 AI 对话、可视化 UI 工坊与智能体平台**  
+> **Electric Cyber Blue 视觉系统 · UI Studio 可视化改页 · DeepSeek Vision · 独立 Skills 体系 · 多租户安全隔离**
 
 | 维度 | 规格详情 |
 | :--- | :--- |
-| **产品名称** | XCWeb（Xtreme Cognitive Web） `v1.0.0` |
-| **前端技术栈** | Vue 3.5 + TypeScript 5.7（严格模式）+ Vite 6 + Tailwind CSS + Pinia + ECharts 5 + Marked + Highlight.js |
-| **后端技术栈** | Spring Boot 4.1.1 + JDK 21（Virtual Threads）+ Spring Security + WebFlux (`WebClient`) + Spring JDBC |
-| **数据库引擎** | SQLite 嵌入式数据库（`WAL` 高并发日志模式 + `busy_timeout=5000` 自动初始化建表） |
-| **视觉设计系统** | 科技深邃蓝（Electric Cyber Blue：`#2563EB` → `#3B82F6` → `#06B6D4`），支持明亮 / 暗黑 / 无痕三种主题 |
+| **产品名称** | XCWeb（`X` = Xiude，`C` = CaYPt，协同共创 AI-Native Web 平台） `v2.0.0` |
+| **前端技术栈** | Vue 3.5 (`^3.5.13`) + TypeScript (`~5.6.3`) + Vite 6 (`^6.0.5`) + Tailwind CSS 3.4 + Pinia 2.3 + ECharts 5.5 + Marked 15 + Highlight.js 11.10 |
+| **后端技术栈** | Spring Boot `4.1.1` + JDK `21`（Virtual Threads）+ Spring Security + WebFlux (`WebClient`) + Spring JDBC |
+| **数据库引擎** | SQLite 嵌入式数据库（`WAL` 高并发日志模式 + `busy_timeout=30000` + 幂等热迁移建表） |
+| **视觉设计系统** | 科技深邃蓝（Electric Cyber Blue：`#2563EB` -> `#3B82F6` -> `#06B6D4`），支持暗黑 / 明亮 / 无痕三种主题；UI 工坊独立灰阶画布 |
+| **双版本形态** | 主工程公网版（`8080`，默认 `s2s_iam` 登录中心，含合规 ICP 备案页脚）；独立上交版（`18888`，默认 `local` 自包含认证，不含 ICP 备案） |
 | **代码仓库** | `https://github.com/gyb0619/XCWeb.git` |
+| **公网在线演示** | `xcweb.caypt.com`（评审测试账号：`ChuanZhiBei_Account_2026@caypt.com` / 密码详见提交压缩包或评审材料，**该账号将于 2027 年 3 月 1 日失效**） |
 
 ---
 
 ## 1. 产品背景与核心定位
 
-当前多数大模型 Web 界面仍停留在“单轮文字聊天套壳”阶段，普遍面临三大工程痛点：
-1. **交互体验粗糙**：缺少桌面级丝滑过渡微动效，流式输出易抖动，推理模型的思维链（Chain-of-Thought）与正文混杂。
-2. **权限与配额机制缺失**：难以在“免登录零门槛体验”与“网关防刷保护”之间取得平衡，且多设备历史会话无法增量同步。
-3. **AI 能力停留在表层**：缺少任务规划（Agent 时间轴）、端侧隐私知识增强（Client-Side RAG）和结构化数据动态渲染（Generative UI）。
-
-**XCWeb** 致力于构建工程闭环、开箱即用的下一代 AI-Native 对话与智能体平台，在视觉美学、微动效交互、多维安全配额与认知推理深度四个维度实现全面跃升。
+XCWeb 面向高校教学、科研探索与前端工程实践，解决传统大模型 Web 套壳应用在**交互扁平、多租户安全、可视化改页、代码可运行验证、技能解耦扩展**与**零依赖开箱复现**等方面的痛点，形成完整的 AI-Native Web 工程闭环。
 
 ---
 
 ## 2. 系统总体架构
 
-XCWeb 采用前后端分离架构：前端基于 **Vite 6 + Vue 3 + TypeScript** 构建响应式单页应用；后端为基于 **JDK 21 + Spring Boot 4.1.1** 的独立单体服务，内置 **SQLite（WAL 模式）** 嵌入式数据库，无需安装任何外部数据库或缓存中间件即可一键启动。
-
 ```mermaid
 graph TD
-    subgraph Client["XCWeb Frontend (Vue 3 + TS + Tailwind CSS, Port: 5173)"]
-        AuthUI["AuthOverlay + NeuralCanvas 神经突触粒子场"]
-        MotionEngine["四项核心微动效引擎 (ThemeSweep / LosslessRetry / VersionSwitcher / InlineEdit)"]
-        ChatWorkspace["流式工作台 (ThinkingBlock 思考抽屉 + AgentTimeline 时间轴)"]
-        ClientRAG["端侧轻量 RAG 引擎 (语义分块 + BM25/Cosine 混合检索 + 原文高亮)"]
-        GenUI["GenerativeUIRenderer (交互筛选表格 + ECharts 科技蓝图表)"]
-        AdminDevModal["AdminModal 管控看板 / DevConsoleModal 调试工作台"]
-        IDB[("浏览器本地存储 (IndexedDB + LocalStorage)")]
+    subgraph Client["XCWeb Frontend (Vue 3.5 + TS + Pinia + Vite 6)"]
+        AuthUI["AuthOverlay + NeuralCanvas 神经突触粒子场（无快捷切角色）"]
+        ChatUI["AI 对话工作台 (ThinkingBlock 自动折叠 / AskUserDock / CodeSandbox 原位编辑)"]
+        VisionRAG["DeepSeek Vision 多模态上传 + 端侧轻量 RAG (原文零上传)"]
+        UIStudio["XCWeb UI 工坊 (#/ui-studio, 灰阶画布 + SFC 离线编译 + 盒模型 + AI Patch)"]
+        Modals["AI 模型管理 / 自定义工具工坊 / 设置与独立 Skills 目录 / Admin / Dev Console"]
+        IDB[("IndexedDB + LocalStorage (对话与 UI 工坊快照栈)")]
     end
 
-    subgraph Server["XCWeb Backend (Spring Boot 4.1.1 + JDK 21, Port: 8080)"]
-        JwtFilter["JwtAuthenticationFilter (JWT 鉴权 + 游客三重校验)"]
-        QuotaEngine["QuotaService (上下文估算 413 拦截 + 自然日多维原子限流 429)"]
-        StreamService["ChatStreamService (SSE 管道规范化 + <think> 解析 + 自动 Mock 降级)"]
-        SyncEngine["SyncService (updatedAt 乐观时间戳冲突仲裁)"]
-        ModelMgr["ModelService (预置模型启停 + 严禁自定义 Key/Endpoint)"]
-        SQLite[("SQLite 嵌入式数据库 (xcweb.db, WAL Mode)")]
+    subgraph Server["XCWeb Backend (Spring Boot 4.1.1 + JDK 21 Virtual Threads)"]
+        Security["JwtAuthenticationFilter + SecurityConfig (拒绝伪造令牌)"]
+        ModelSvc["ModelService (私有隔离 / ENC_DB_V1 加密 / ENC_ENV 防外带 / SSRF 探活)"]
+        SkillSvc["SkillRegistryService (6 个独立 SKILL.md 动态注册)"]
+        StreamSvc["ChatStreamService (SSE 拆分 / Vision / length 续写 / Mock 降级)"]
+        QuotaSvc["QuotaService (413 预检不扣次 / 429 多维原子限流)"]
+        CppSvc["CppSandboxService (临时目录 + 编译 stripEnv + 超时限额)"]
+        SQLite[("SQLite WAL (xcweb.db)")]
     end
 
-    subgraph Upstream["大模型提供商与内置认知核心"]
-        SF["SiliconFlow (DeepSeek-R1-Distill-Qwen-7B / Qwen2.5-7B)"]
-        ZP["智谱 AI (GLM-4-Flash)"]
-        GQ["Groq Cloud (Llama-3.3-70B-Versatile)"]
-        MockCore["Built-in Cognitive Mock Core (零外网/无 Key 自动接管)"]
+    subgraph Upstream["上游网关与可选直连"]
+        Proxy["Proxy-API 动态令牌网关 (deepseekaiapi.caypt.com/v1)"]
+        Direct["官方直连/用户私有模型端点 (上交版优先读取环境变量直连)"]
+        Mock["Built-in Cognitive Mock Core (离线无 Key 自动兜底)"]
     end
 
-    AuthUI -->|"POST /api/auth/*"| JwtFilter
-    ChatWorkspace -->|"POST /api/chat/completions (SSE)"| JwtFilter
-    ClientRAG -->|"Top-3 相关切片注入"| ChatWorkspace
-    ChatWorkspace <--> IDB
-    AdminDevModal -->|"GET/PUT /api/admin/* & /api/dev/*"| JwtFilter
-
-    JwtFilter --> QuotaEngine
-    QuotaEngine --> StreamService
-    StreamService --> SF
-    StreamService --> ZP
-    StreamService --> GQ
-    StreamService -.->|"无 Key / 超时 / 熔断"| MockCore
-    QuotaEngine --> SQLite
-    SyncEngine --> SQLite
-    ModelMgr --> SQLite
+    AuthUI --> Security
+    ChatUI --> StreamSvc
+    UIStudio --> StreamSvc
+    Modals --> ModelSvc
+    Modals --> SkillSvc
+    ChatUI <--> IDB
+    UIStudio <--> IDB
+    Security --> QuotaSvc --> StreamSvc
+    StreamSvc --> Proxy
+    StreamSvc --> Direct
+    StreamSvc -.-> Mock
+    ModelSvc --> SQLite
+    QuotaSvc --> SQLite
+    CppSvc --> Security
 ```
 
 ---
 
-## 3. 四级角色权限与配额防刷矩阵
+## 3. v2.0.0 核心新增与升级能力
 
-系统内置四级角色体系，按默认 `Asia/Shanghai` 时区的自然日 `00:00` 自动重置配额：
-
-| 角色 | 鉴权机制 | 每日调用上限 | 单次上下文上限 | 核心功能权限 | 数据存储策略 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **游客 (`guest`)** | 服务端签名匿名令牌 + 浏览器指纹哈希 (`X-Fingerprint`) + 客户端 IP | **10 次 / 日**<br>*(同 IP 上限 30 次/日)* | **4,000 Tokens** | 基础流式对话、深度思考展示、Agent 时间轴、端侧 RAG | 仅存于浏览器本地 `IndexedDB`，不支持云端同步与无痕模式 |
-| **普通用户 (`user`)** | 账号密码登录，签发 7 天有效期 JWT | **50 次 / 日** | **16,000 Tokens** | 无痕隐私模式、SQLite 云端双向同步、个性化全局 Prompt、多版本回答管理 | 本地 `IndexedDB` + 后端 `SQLite` 自动增量同步 |
-| **管理员 (`admin`)** | 特权账号（仅服务端环境变量初始化，不开放注册） | **不限次数** | **不限长度** | 服务端预置模型启停与默认模型设置、全局 7 日配额与角色分布看板 | 云端双向同步 |
-| **开发者 (`dev`)** | 特权账号（仅服务端环境变量初始化，不开放注册） | **不限次数** | **不限长度** | **Dev Console**：脱敏 API 请求审计、7×24h Token 消耗热力图、Prompt 调优沙箱、Agent 决策追踪与快照导出 | 云端双向同步，支持导出脱敏 JSON 快照 |
-
-### 游客三重防刷与配额安全机制
-1. **匿名令牌签发防刷**：首次访问调用 `POST /api/auth/guest` 上报硬件指纹哈希，签发 30 天有效期 `HMAC-SHA256` 匿名令牌；同一指纹或同一 IP 每日最多签发 **5 个** 匿名令牌（超限返回 `429 TOKEN_ISSUE_LIMIT_EXCEEDED`）。
-2. **请求态三重绑定校验**：每次请求校验令牌签名（篡改返回 `401 INVALID_TOKEN`）及请求头 `X-Fingerprint` 与令牌内嵌指纹的一致性（缺失或不匹配返回 `403 FINGERPRINT_MISMATCH`）。
-3. **三维度独立计数**：分别按 `guest:{guestId}`（10 次/日）、`fp:{fingerprintHash}`（10 次/日）、`ip:{clientIp}`（30 次/日）独立统计，**任一维度触顶即返回 `429 QUOTA_EXCEEDED`**，更换匿名令牌无法绕过指纹或 IP 限制。
-4. **上下文预检不扣配额**：对话进入上游前估算上下文 Token 数，超出角色上限（游客 4K / 用户 16K）直接返回 `413 CONTEXT_TOO_LONG`，**不扣减当日调用次数**。
-5. **精准 Token 记账**：流结束后按上游返回的实际 `usage.total_tokens` 写入 `quota_logs.token_count`；Mock 降级响应计入调用次数，但**不计入 Token 消耗统计**。
+1. **XCWeb UI Studio 可视化改页工坊（`#/ui-studio`）**：
+   - 支持 HTML/CSS/JS 多文件目录导入、对话代码块一键导入与 3 套内置模板；
+   - 四态依赖解析（`resolved_local`、`resolved_cdn`、`compiled_sfc`、`missing_external`）与独立分块 Vue 3 SFC 浏览器离线编译（`vendor-vue-browser-compiler`）；
+   - 灰阶工作台与单行 TopBar 工具栏、场景/模态框切换、隔离 iframe 检查器（严禁 `allow-same-origin`，强校验 `event.source` 与 `bridgeToken`）、流式盒模型调参、保图标改字、元素接口调用分析；
+   - `xc-ui-patch` 原子补丁协同、Unified Diff 行级对比、40 步 Undo/Redo 历史栈、非模态高亮引导与纯净源码导出。
+2. **DeepSeek Vision 多模态图像理解**：
+   - 支持拖拽、粘贴与上传 `JPEG / PNG / GIF / WebP` 图片，魔数校验、安全 `data URL` 过滤、`detail` 精度选择与图像 Token 预估。
+3. **独立 Skills 注册体系与三层偏好隔离**：
+   - 服务端 `backend/src/main/resources/skills/` 独立维护 6 个 `SKILL.md`（`markdown_format`、`code_block_protocol`、`html_card`、`html_page`、`ask_user`、`ui_studio_patch`），按 `chat` / `ui_studio` 作用域通过 `GET /api/skills` 暴露，前端设置弹窗展示目录并隔离用户个性化附加指令。
+4. **代码沙箱与对话体验增强**：
+   - `ThinkingBlock` 思考完成自动折叠；新增 `:code` 程序代码标注协议（非代码文本如 `text` 保持只读）；可运行代码支持铅笔展开原位编辑并「运行并保存」云端同步；对话下方统一纵向文件列表卡片与复制/重新生成操作栏。
+5. **模型切换与精简「AI 模型管理」页**：
+   - 修复 `fetchModels()` 静默回退与编辑抢切模型问题；`TopBar` 下拉补齐点击外部/`Escape` 关闭、`私有`/`默认`/`思考`/`Mock`/`未配 Key` 状态与切换反馈；弹窗大幅去重，新增卡片级「使用 / 使用中」一键切换、`清空已存 Key`、`测试连通性` 与「添加后立即使用」。
+6. **多租户安全隔离与加密加固**：
+   - 模型与自定义工具均按 `owner_user_id` 隔离（私有存储键 `u<userId>__<rawId>` 防冲突，游客禁止增删改）；
+   - 模型 API Key 采用 `ENC_DB_V1:` AES-GCM 静态加密落盘（独立环境变量 `XCWEB_DATA_KEY`）；
+   - `POST /api/models/test` 禁重定向、5s 超时并执行 DNS SSRF 拦截；
+   - 新增 `XCWEB_ALLOW_USER_ENV_IMPORT` 分策略开关：独立上交版默认 `true`（正式用户可读取宿主机环境变量并仅写入本人私有模型，强制官方域名或 `<PREFIX>_BASE_URL` 校验防外带），主工程公网版默认 `false`；
+   - 移除 `guest_offline_` 绕过与裸 `demo_jwt_*` 提权，登录/注册统一 `LOWER()` 去重，500 响应隐藏内部异常详情，C++ 编译阶段 `stripEnv=true`。
 
 ---
 
-## 4. 四项桌面级微动效与三项 AI 技术创新
+## 4. 四级角色权限与配额矩阵
 
-### 4.1 品牌视觉与登录粒子场（`NeuralCanvas.vue` + `AuthOverlay.vue`）
-- **延迟初始化保障 FCP ≤ 1.2s**：首屏先直出深邃蓝径向渐变基底，在 `requestAnimationFrame` + `requestIdleCallback` 后再启动 Canvas 2D 粒子渲染。
-- **光标引力与突触流光**：光标靠近粒子时产生微引力牵引与 `#2563EB` → `#06B6D4` 渐变流光脉冲节点。
-- **无障碍自动降级**：检测到系统开启 `prefers-reduced-motion: reduce` 或低并发核心设备时，自动降级为静态深邃蓝网格背景。
+按 `Asia/Shanghai` 自然日 `00:00` 原子重置：
 
-### 4.2 四项核心微动效（稳态帧率 55–60 FPS）
-| 动效名称 | 实现模块 | 技术与交互规范 |
+| 角色 | 鉴权方式 | 每日调用上限 | 单次上下文上限 | 核心权限 |
+| :--- | :--- | :--- | :--- | :--- |
+| **游客 (`guest`)** | 匿名 HMAC 令牌 + `X-Fingerprint` + IP 三重绑定 | `10 次 / 日`（同 IP `30`） | `4,000 Tokens` | 基础对话、思考抽屉、端侧 RAG、UI 工坊；禁止新增/修改模型、工具与轮播文案 |
+| **普通用户 (`user`)** | 账号密码注册/登录（7 天 JWT） | `50 次 / 日` | `16,000 Tokens` | 无痕会话、云端双向同步、私有模型与私有工具管理；上交版默认允许通过环境变量添加私有模型 |
+| **管理员 (`admin`)** | 环境变量初始化或统一认证中心授权 | 不限 | 不限 | 全局管控看板、公共模型管理与预设恢复、环境变量导入 |
+| **开发者 (`dev`)** | 环境变量初始化或统一认证中心授权 | 不限 | 不限 | Dev Console 脱敏审计日志、7x24h Token 热力图、吞吐监控与导出 |
+
+---
+
+## 5. 双版本差异与认证部署说明
+
+| 对比维度 | 主工程公网版（根目录 `backend/` + `frontend/`） | 独立上交版（`XCWeb-Submission/`） |
 | :--- | :--- | :--- |
-| **1. 对角线扫屏切换主题** | `useThemeSweep.ts`<br>`ThemeSweepOverlay.vue` | 切换明亮 / 暗黑 / 无痕模式时，全屏 SVG Polygon 配合 `clip-path` 沿 **135° 对角线方向**从左上扫向右下，严格耗时 **500ms**，锋面过半时无缝切换 CSS 变量，零闪烁撕裂。 |
-| **2. 无损历史重试与飞移** | `useLosslessRetry.ts` | 点击历史提问【无损重试】时，**不截断、不删除后续对话**；原提问气泡向左偏移 **150px** 并弱化；克隆副本 `.message-retry-replica` 沿三次贝塞尔曲线以 **600ms** 飞向底部输入框；新回答作为第 2 页追加至版本切换器。 |
-| **3. 视差版本翻页** | `VersionSwitcher.vue` | 切换多版本回答时，旧版本以 **150ms** 滑出淡出，新版本以 **150px 摆幅**带弹性阻尼 `cubic-bezier(0.34, 1.56, 0.64, 1)` 滑入；底部控制栏保持原位 DOM 不重建，页码文字带 `filter: blur(3px)` 微调过渡。 |
-| **4. 自适应内联编辑** | `useInlineEdit.ts` | 编辑历史提问时，通过 `getBoundingClientRect()` 动态测量气泡起止宽高，驱动 CSS `transition` 平滑展开为全宽编辑框，保存或取消时平滑收拢回原位并生成新回答分支。 |
-
-### 4.3 深度思考抽屉与三项 AI 创新模块
-1. **深度思考规范化抽屉 (`ThinkingBlock.vue`)**：
-   - 后端统一将上游 `<think>...</think>` 标签或 `reasoning_content` 转换为 `event: thinking` SSE 增量流。
-   - 思考进行中显示科技蓝旋转指示器与 `0.1s` 精度实时计时器；思考完成瞬间旋转器模糊淡出，翠绿微光对勾弹性放大浮入，并联动触发正文容器 **600ms `slideUp` 自下而上滑升动效**。
-2. **Agent 可视化思考时间轴 (`AgentTimeline.vue`)**：
-   - 在回答上方展示 `规划 (Plan) → 工具调用 (Tool Call) → 数据回传 (Data Return) → 总结分析 (Synthesis)` 四阶段交互式节点，点击任一节点可展开查看工具名、输入参数、回传结果与毫秒级耗时。所有工具均受服务端白名单管控。
-3. **端侧轻量 RAG 知识检索 (`useClientRAG.ts` + `RagPreviewModal.vue`)**：
-   - 支持上传本地 Markdown / 文本 / 代码文件或一键挂载内置《XCWeb 2026 技术白皮书》，在浏览器内存中执行 **380 字符滑动窗口语义分块（64 字符重叠）**。
-   - 提问时在浏览器端执行 **BM25 + 词向量余弦相似度（Cosine Similarity）混合检索**，提取 Top-3 切片注入上下文；回答中渲染可点击的 `【引用来源 [1]】` `【引用来源 [2]】` 徽章，点击立即打开预览弹窗并自动滚动高亮原文段落，**原始文件全程零上传服务器**。
-4. **生成式交互 UI (`GenerativeUIRenderer.vue`)**：
-   - 自动识别回答中的 Markdown 结构化表格，动态渲染为支持**关键词实时过滤、多列升降序排序、CSV 导出**的交互式表格，并可一键切换为 **ECharts 科技深邃蓝柱状图 / 折线图**。
+| **默认监听端口** | `8080` | `18888`（归档复现包为 `8080`） |
+| **默认认证模式** | `s2s_iam`（对接独立统一认证中心，禁用快捷切角色） | `local`（本地 SQLite + BCrypt + JWT，注册页免邮箱验证码提示） |
+| **ICP 备案页脚** | 包含（`豫ICP备2026009387号-1` / `豫公网安备41078102000307号`） | 不包含（已移除 `IcpFooter.vue` 组件及挂载） |
+| **环境变量路由优先级** | 默认保留 Proxy-API 网关路由 | 优先使用宿主环境变量直连（不落盘至全局 `model_states`） |
+| **普通用户导入环境变量** | `XCWEB_ALLOW_USER_ENV_IMPORT` 默认 `false` | `XCWEB_ALLOW_USER_ENV_IMPORT` 默认 `true`（仅写本人私有模型） |
 
 ---
 
-## 5. 环境要求与一键启动指南
+## 6. 快速启动与构建验证
 
-### 5.1 运行环境要求
-- **Java 环境**：JDK `21`（推荐 `21.0.x`）
-- **构建工具**：Maven `3.9+`（工程已兼容标准 Maven 命令）
-- **前端环境**：Node.js `20.x+` 与 `npm 10+`
-- **数据库**：无需安装外部数据库（内置 `sqlite-jdbc`，启动时自动在运行目录生成 `xcweb.db` 并初始化全部 7 张核心业务表与状态表）
+### 6.1 环境变量模板
+复制 [`.env.example`](.env.example) 按需配置 `PROXY_TOKEN_SECRET`、`XCWEB_JWT_SECRET`、`XCWEB_DATA_KEY`、`XCWEB_ADMIN_PASSWORD`、`XCWEB_DEV_PASSWORD` 等；未配置上游密钥时自动平滑降级至内置 `Built-in Cognitive Mock Core`。
 
-### 5.2 环境变量配置（可选，零配置亦可直接离线运行）
-复制根目录下的 `.env.example` 为环境变量或在终端导出。若未配置任何第三方大模型 API Key，系统将**100% 自动无缝降级至内置 `Built-in Cognitive Mock Core`**，完整演示深度思考、Agent 时间轴、端侧 RAG 引用与生成式图表。
-
+### 6.2 前端构建与单测
 ```powershell
-# PowerShell 示例（可选配置真实免费模型 Key 与管理员/开发者初始口令）
-$env:XCWEB_ADMIN_PASSWORD="YourStrongAdminPassword!2026"
-$env:XCWEB_DEV_PASSWORD="YourStrongDevPassword!2026"
-$env:SILICONFLOW_API_KEY="sk-..."   # 留空则自动启用内置 Cognitive Mock 引擎
+cd frontend
+npm ci
+npm run build      # vue-tsc -b && vite build
+npm test           # node --test tests/core.test.mjs tests/uiStudio.test.mjs
 ```
+- 现行实测：**41/41 PASS**（0 fail, 0 skipped），`vue-tsc -b` 0 错误。
 
-### 5.3 启动后端服务（Port: `8080`）
+### 6.3 后端测试与打包
 ```powershell
-cd D:\Code\Other\XCWeb\backend
-mvn spring-boot:run
+cd backend
+.\mvnw.cmd clean package
 ```
-
-### 5.4 启动前端开发服务器（Port: `5173`）
-```powershell
-cd D:\Code\Other\XCWeb\frontend
-npm install
-npm run dev
-```
-浏览器访问 `http://localhost:5173` 即可进入 XCWeb 平台（Vite 已配置 `/api` 自动代理至 `http://localhost:8080`）。
+- 现行实测：主工程 **27/27 PASS**（`ProxyGatewayTests` 9 + `S2sIamAuthServiceTests` 5 + `S2sIamWhiteBoxIntegrationTests` 5 + `XcWebBackendIntegrationTests` 8）；独立上交版 **28/28 PASS**（`ProxyGatewayTests` 10 + 5 + 5 + 8）。
 
 ---
 
-## 6. 自动化测试与编译核验命令
+## 7. 文档索引与团队信息
 
-### 6.1 前端 TypeScript 严格模式检查与生产构建
-```powershell
-cd D:\Code\Other\XCWeb\frontend
-npx vue-tsc --noEmit
-npm run build
-```
-- **验收标准**：`0 errors, 0 warnings`，产生物理分包产物（`vendor-vue`、`vendor-echarts`、`vendor-markdown`、`index`）。
+- [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md)：前后端接口契约规范 `v2.0`
+- [`docs/作品介绍文档.md`](docs/作品介绍文档.md) / [`docs/作品介绍文档.pdf`](docs/作品介绍文档.pdf)：完整作品介绍文档（含 13 张实机截图）
+- [`docs/PRD.md`](docs/PRD.md)：初始产品需求基线
+- [`docs/PROMPTS.md`](docs/PROMPTS.md) / [`docs/XCWeb_Prompts.md`](docs/XCWeb_Prompts.md)：多智能体协同提示词基线
+- [`.env.example`](.env.example)：环境变量配置模板（零明文密钥）
+- [`WORKLOG.md`](WORKLOG.md)：工程研发与验证留痕日志
 
-### 6.2 后端全链路 JUnit 5 集成测试套件
-```powershell
-cd D:\Code\Other\XCWeb\backend
-mvn test
-```
-- **覆盖范围**（`XcWebBackendIntegrationTests` 共 7 大核心验收测试）：
-  1. 游客三重校验（篡改令牌返回 `401`，指纹缺失或不匹配返回 `403`）；
-  2. 游客匿名令牌每日签发防刷上限（同指纹/IP 第 6 次申请返回 `429 TOKEN_ISSUE_LIMIT_EXCEEDED`）；
-  3. 游客上下文超 `4,000 Tokens` 返回 `413 CONTEXT_TOO_LONG` 且不扣减当日调用次数；
-  4. 游客连续 10 次流式对话成功（含自动 Mock 降级、`agent_step`/`thinking`/`content`/`usage`/`done` 事件流与 RAG 引用），第 11 次返回 `429 QUOTA_EXCEEDED`；切换新令牌仍被同指纹/IP 维度拦截；
-  5. 管理员预置模型启停与默认模型切换，注入自定义 `apiKey`、`endpoint` 或非预置模型 ID 被 `400` 拒绝；
-  6. 普通用户注册角色强制约束、`updatedAt` 云端同步冲突仲裁（`server_newer`），以及 `/api/dev/requests` 敏感头与凭证严格脱敏；
-  7. 普通用户 `16,000 Tokens` 上下文上限校验，Mock 调用不计入 Token 统计，真实 `usage` 精确累加至 `quota_logs.token_count`。
+**公网在线演示**：`xcweb.caypt.com`  
+**评审测试账号**：`ChuanZhiBei_Account_2026@caypt.com` / 密码详见提交压缩包或评审材料（**该账号将于 2027 年 3 月 1 日失效**）
 
----
-
-## 7. 项目交付文档索引
-
-| 文档路径 | 说明 |
-| :--- | :--- |
-| [`docs/PRD.md`](docs/PRD.md) | 《XCWeb 产品需求文档 v1.0.0》 |
-| [`docs/XCWeb_Prompts.md`](docs/XCWeb_Prompts.md) | 《XCWeb 产品需求概要与多子代理协同手册》 |
-| [`docs/PROMPTS.md`](docs/PROMPTS.md) | 《XCWeb 多智能体协同开发与阶段指令规范》 |
-| [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md) | 《XCWeb 前后端架构与接口契约规范》 |
-| [`.env.example`](.env.example) | 服务端全量环境变量配置模板 |
+**参赛院校**：河南应用技术职业学院  
+**队伍名称**：XCWeb  
+**团队成员**：盖艺博（`CaYPt`，前端与交互动效）、倪钰淦（`Xiude`，后端与网关服务）  
+**指导教师**：杨方圆、苏丽娟
