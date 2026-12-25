@@ -23,17 +23,21 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/echarts') || id.includes('node_modules/zrender')) {
+          const normalizedId = id.replace(/\\/g, '/')
+          if (normalizedId.includes('vue/dist/vue.esm-browser')) {
+            return 'vendor-vue-browser-compiler'
+          }
+          if (normalizedId.includes('node_modules/echarts') || normalizedId.includes('node_modules/zrender')) {
             return 'vendor-echarts'
           }
-          if (id.includes('node_modules/highlight.js') || id.includes('node_modules/marked')) {
+          if (normalizedId.includes('node_modules/highlight.js') || normalizedId.includes('node_modules/marked')) {
             return 'vendor-markdown'
           }
           if (
-            id.includes('node_modules/vue') ||
-            id.includes('node_modules/@vue') ||
-            id.includes('node_modules/pinia') ||
-            id.includes('node_modules/lucide-vue-next')
+            normalizedId.includes('node_modules/vue') ||
+            normalizedId.includes('node_modules/@vue') ||
+            normalizedId.includes('node_modules/pinia') ||
+            normalizedId.includes('node_modules/lucide-vue-next')
           ) {
             return 'vendor-vue'
           }

@@ -1,13 +1,14 @@
 {
   "name": "xcweb-frontend",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
     "typecheck": "vue-tsc --noEmit",
     "preview": "vite preview",
+    "test": "node --test tests/core.test.mjs tests/uiStudio.test.mjs",
     "format": "prettier --write \"src/**/*.{ts,vue,css}\""
   },
   "dependencies": {

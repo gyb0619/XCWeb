@@ -5,6 +5,7 @@ import type {
   Attachment,
   ChatCompletionRequest,
   Conversation,
+  ImageDetailLevel,
   Message,
   MessageVersion,
   RagChunk,
@@ -28,6 +29,24 @@ import {
 import { useAuthStore } from '@/stores/authStore'
 import { useConfigStore } from '@/stores/configStore'
 import { useQuotaStore } from '@/stores/quotaStore'
+import {
+  BUILTIN_WHITEPAPER_DOC,
+  chunkDocumentText,
+  scoreRagChunks,
+} from '@/utils/clientRag'
+import {
+  replaceArtifactCodeAtOffset,
+  type MessageSegment,
+} from '@/utils/messageParser'
+import {
+  buildMultimodalContent,
+  estimateImageTokens,
+  extractMessageText,
+  isAllowedImageDataUrl,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_TOTAL_IMAGES_BYTES,
+  validateAndEncodeImageFile,
+} from '@/utils/vision'
 
 function createId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -53,17 +72,167 @@ export const useChatStore = defineStore('chat', () => {
   const activeRagChunks = ref<RagChunk[]>([])
   const highlightedRagChunk = ref<RagChunk | null>(null)
 
+  // 互动提问工具状态 (tool:ask_user，持久化至 localStorage 防止刷新丢失)
+  const ASK_USER_STATE_KEY = 'xcweb_ask_user_state_v1'
+
+  function loadAskUserState(): {
+    answers: Record<string, string>
+    details: Record<string, Array<{ question: string; answer: string }>>
+  } {
+    try {
+      const raw = localStorage.getItem(ASK_USER_STATE_KEY)
+      if (!raw) return { answers: {}, details: {} }
+      const parsed = JSON.parse(raw) as {
+        answers?: Record<string, string>
+        details?: Record<string, Array<{ question: string; answer: string }>>
+      }
+      return {
+        answers: parsed.answers || {},
+        details: parsed.details || {},
+      }
+    } catch {
+      return { answers: {}, details: {} }
+    }
+  }
+
+  const initialAskState = loadAskUserState()
+  const submittedAskUserAnswers = ref<Record<string, string>>(initialAskState.answers)
+  const submittedAskUserDetails = ref<
+    Record<string, Array<{ question: string; answer: string }>>
+  >(initialAskState.details)
+  const askRetryNeededIds = ref<Record<string, boolean>>({})
+  const dismissedAskUserIds = ref<Record<string, boolean>>({})
+  const forceOpenAskKey = ref<string | null>(null)
+
+  function saveAskUserState() {
+    try {
+      localStorage.setItem(
+        ASK_USER_STATE_KEY,
+        JSON.stringify({
+          answers: submittedAskUserAnswers.value,
+          details: submittedAskUserDetails.value,
+        }),
+      )
+    } catch {
+      // ignore
+    }
+  }
+
+  function markAskUserSubmitted(
+    askKey: string,
+    summary: string,
+    details: Array<{ question: string; answer: string }> = [],
+  ) {
+    submittedAskUserAnswers.value = {
+      ...submittedAskUserAnswers.value,
+      [askKey]: summary,
+    }
+    submittedAskUserDetails.value = {
+      ...submittedAskUserDetails.value,
+      [askKey]: details,
+    }
+    const nextRetry = { ...askRetryNeededIds.value }
+    delete nextRetry[askKey]
+    askRetryNeededIds.value = nextRetry
+    if (forceOpenAskKey.value === askKey) {
+      forceOpenAskKey.value = null
+    }
+    saveAskUserState()
+  }
+
+  function clearAskUserSubmitted(askKey: string, markRetryNeeded = true) {
+    const nextAnswers = { ...submittedAskUserAnswers.value }
+    delete nextAnswers[askKey]
+    submittedAskUserAnswers.value = nextAnswers
+
+    const nextDetails = { ...submittedAskUserDetails.value }
+    delete nextDetails[askKey]
+    submittedAskUserDetails.value = nextDetails
+
+    if (markRetryNeeded) {
+      askRetryNeededIds.value = {
+        ...askRetryNeededIds.value,
+        [askKey]: true,
+      }
+    }
+    saveAskUserState()
+  }
+
+  function dismissAskUser(askKey: string) {
+    dismissedAskUserIds.value = {
+      ...dismissedAskUserIds.value,
+      [askKey]: true,
+    }
+  }
+
+  function reopenAskUser(askKey: string) {
+    const next = { ...dismissedAskUserIds.value }
+    delete next[askKey]
+    dismissedAskUserIds.value = next
+    forceOpenAskKey.value = askKey
+  }
+
+  function clearDismissedAskUsers() {
+    dismissedAskUserIds.value = {}
+    forceOpenAskKey.value = null
+  }
+
   // 预留给阶段 3 (@AI-LLM-Engineer) 挂载自定义流式处理器
   const externalStreamExecutor = ref<
     ((req: ChatCompletionRequest, assistantMsg: Message, signal: AbortSignal) => Promise<void>) | null
   >(null)
+
+  // 待发送的多模态图片附件队列（独立于端侧 RAG 文本文档）
+  const pendingImages = ref<Attachment[]>([])
+
+  async function addPendingImageFiles(files: FileList | File[]): Promise<{ added: number; errors: string[] }> {
+    const list = Array.from(files || [])
+    const errors: string[] = []
+    let added = 0
+    let currentBytes = pendingImages.value.reduce((sum, img) => sum + (img.size || 0), 0)
+
+    for (const file of list) {
+      if (pendingImages.value.length >= MAX_IMAGES_PER_MESSAGE) {
+        errors.push(`单条消息最多附加 ${MAX_IMAGES_PER_MESSAGE} 张图片`)
+        break
+      }
+      if (currentBytes + file.size > MAX_TOTAL_IMAGES_BYTES) {
+        errors.push(`单条消息图片总大小超过 10MB 上限，请减少或压缩图片`)
+        break
+      }
+      const res = await validateAndEncodeImageFile(file)
+      if (!res.ok || !res.attachment) {
+        errors.push(res.error || `无法识别图片「${file.name}」`)
+        continue
+      }
+      pendingImages.value.push(res.attachment)
+      currentBytes += res.attachment.size
+      added += 1
+    }
+    return { added, errors }
+  }
+
+  function removePendingImage(id: string) {
+    pendingImages.value = pendingImages.value.filter((img) => img.id !== id)
+  }
+
+  function updatePendingImageDetail(id: string, detail: ImageDetailLevel) {
+    pendingImages.value = pendingImages.value.map((img) =>
+      img.id === id ? { ...img, detail } : img,
+    )
+  }
+
+  function clearPendingImages() {
+    pendingImages.value = []
+  }
 
   const ownerStorageKey = computed<string>(() => {
     const authStore = useAuthStore()
     if (authStore.isLoggedIn && authStore.user) {
       return `user_${authStore.user.id}`
     }
-    return `guest_${authStore.guestId || authStore.fingerprintHash.slice(0, 12) || 'anon'}`
+    const fpPrefix = authStore.fingerprintHash ? authStore.fingerprintHash.slice(0, 12) : ''
+    return `guest_${fpPrefix || authStore.guestId || 'anon'}`
   })
 
   const activeConversation = computed<Conversation | null>(() => {
@@ -118,8 +287,16 @@ export const useChatStore = defineStore('chat', () => {
       ]
     }
 
+    const inferredAskReply =
+      msg.kind === 'ask_reply' ||
+      (msg.role === 'user' &&
+        ((/^\*\*Q\d+：/.test(msg.content) && /\nA：/.test(msg.content)) ||
+          msg.content.startsWith('以下是我的回答：')))
+
     return {
       ...msg,
+      kind: inferredAskReply ? 'ask_reply' : msg.kind,
+      isRetrying: false,
       attachments: parsedAttachments,
       versions: parsedVersions,
       currentVersionIndex:
@@ -134,7 +311,12 @@ export const useChatStore = defineStore('chat', () => {
       ...conv,
       messages: conv.messages.map((m) => ({
         ...m,
-        attachmentsJson: JSON.stringify(m.attachments ?? []),
+        // 云端同步剥离大图 base64 正文，避免单次同步 JSON 膨胀；原图仍完整保留在本地 IndexedDB
+        attachmentsJson: JSON.stringify(
+          (m.attachments ?? []).map((att) =>
+            att.isImage && att.size > 200 * 1024 ? { ...att, dataUrl: undefined } : att,
+          ),
+        ),
         versionsJson: JSON.stringify(m.versions ?? []),
       })),
     }
@@ -218,8 +400,10 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function persistConversation(conv: Conversation): Promise<void> {
-    if (conv.isIncognito) return
+  async function persistConversationWithStatus(
+    conv: Conversation,
+  ): Promise<'cloud' | 'local' | 'offline_error' | 'incognito'> {
+    if (conv.isIncognito) return 'incognito'
 
     const serialized = serializeConversationForSync(conv)
     await idbSaveConversation(ownerStorageKey.value, serialized)
@@ -245,10 +429,50 @@ export const useChatStore = defineStore('chat', () => {
           }
           await idbSaveConversation(ownerStorageKey.value, serverHydrated)
         }
+        return 'cloud'
       } catch {
-        // 离线时保留 IndexedDB 副本，下次同步时按 updatedAt 仲裁
+        // 离线或请求异常时保留 IndexedDB 副本，下次同步按 updatedAt 仲裁
+        return 'offline_error'
       }
     }
+    return 'local'
+  }
+
+  async function persistConversation(conv: Conversation): Promise<void> {
+    await persistConversationWithStatus(conv)
+  }
+
+  /**
+   * 写回用户在代码沙箱内修改后的代码块正文，同步更新当前版本记录并自动持久化/云端同步。
+   */
+  async function updateMessageArtifactCode(
+    messageId: string,
+    segment: MessageSegment,
+    newCode: string,
+  ): Promise<'cloud' | 'local' | 'offline_error' | 'incognito'> {
+    const conv = activeConversation.value
+    if (!conv) return 'offline_error'
+    const msg = conv.messages.find((m) => m.id === messageId)
+    if (!msg) return 'offline_error'
+
+    const updatedContent = replaceArtifactCodeAtOffset(msg.content, segment, newCode)
+    if (updatedContent === msg.content) {
+      return persistConversationWithStatus(conv)
+    }
+
+    msg.content = updatedContent
+    if (Array.isArray(msg.versions) && msg.versions.length > 0) {
+      const vIdx = Math.min(
+        Math.max(0, msg.currentVersionIndex ?? msg.versions.length - 1),
+        msg.versions.length - 1,
+      )
+      const activeVer = msg.versions[vIdx]
+      if (activeVer) {
+        activeVer.content = updatedContent
+      }
+    }
+    conv.updatedAt = Date.now()
+    return persistConversationWithStatus(conv)
   }
 
   async function syncConversationsWithCloud(): Promise<void> {
@@ -256,14 +480,23 @@ export const useChatStore = defineStore('chat', () => {
     if (!authStore.isLoggedIn || !authStore.token) return
 
     try {
-      const remoteList = await apiRequest<Conversation[]>(
+      const raw = await apiRequest<Conversation[] | { conversations?: Conversation[] }>(
         '/api/sync/conversations?since=0',
       )
-      if (!Array.isArray(remoteList)) return
+      const remoteList = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.conversations)
+          ? raw.conversations
+          : null
+      if (!remoteList) return
 
+      const remoteIdSet = new Set(remoteList.map((r) => r.id))
       const localMap = new Map<string, Conversation>()
       for (const local of conversations.value) {
         localMap.set(local.id, local)
+        if (!local.isIncognito && local.messages.length > 0 && !remoteIdSet.has(local.id)) {
+          await persistConversation(local)
+        }
       }
 
       for (const remote of remoteList) {
@@ -281,9 +514,17 @@ export const useChatStore = defineStore('chat', () => {
         }
       }
 
-      const merged = Array.from(localMap.values()).sort(
+      let merged = Array.from(localMap.values()).sort(
         (a, b) => b.updatedAt - a.updatedAt,
       )
+      if (merged.length > 1) {
+        const filtered = merged.filter(
+          (c) => !(c.messages.length === 0 && c.title === '新对话' && !remoteIdSet.has(c.id)),
+        )
+        if (filtered.length > 0) {
+          merged = filtered
+        }
+      }
       conversations.value = merged
       if (merged.length > 0 && !merged.some((c) => c.id === activeConversationId.value)) {
         activeConversationId.value = merged[0].id
@@ -359,6 +600,7 @@ export const useChatStore = defineStore('chat', () => {
     msg.model = ver.model
     msg.isMock = ver.isMock
     msg.fallbackReason = ver.fallbackReason
+    msg.finishReason = ver.finishReason
     msg.usage = ver.usage
 
     conv.updatedAt = Date.now()
@@ -438,64 +680,63 @@ export const useChatStore = defineStore('chat', () => {
       }
     }
 
-    // 保持原提问气泡左移 150px 与弱化状态 (PRD 4.3)，仅清理底部待发送草稿状态
-    userMsg.isRetrying = true
+    // 清理重试状态标记与底部待发送草稿状态，保持原提问气泡正常右对齐定位
+    userMsg.isRetrying = false
     retryingMessageId.value = null
     inputDraft.value = ''
 
-    if (!assistantMsg) {
-      await sendMessage(userMsg.content)
-      return
-    }
+    try {
+      if (!assistantMsg) {
+        await sendMessage(userMsg.content)
+        return
+      }
 
-    // 确保现有回答已保存在第 1 个版本中
-    if (!assistantMsg.versions || assistantMsg.versions.length === 0) {
-      assistantMsg.versions = [
-        {
-          versionId: `${assistantMsg.id}_v1`,
-          content: assistantMsg.content,
-          thinkingContent: assistantMsg.thinkingContent ?? null,
-          thinkingDurationMs: assistantMsg.thinkingDurationMs,
-          agentSteps: assistantMsg.agentSteps,
-          ragCitations: assistantMsg.ragCitations,
-          model: assistantMsg.model,
-          isMock: assistantMsg.isMock,
-          fallbackReason: assistantMsg.fallbackReason,
-          usage: assistantMsg.usage,
-          createdAt: assistantMsg.createdAt,
-        },
-      ]
-    }
+      // 确保现有回答已保存在第 1 个版本中
+      if (!assistantMsg.versions || assistantMsg.versions.length === 0) {
+        assistantMsg.versions = [
+          {
+            versionId: `${assistantMsg.id}_v1`,
+            content: assistantMsg.content,
+            thinkingContent: assistantMsg.thinkingContent ?? null,
+            thinkingDurationMs: assistantMsg.thinkingDurationMs,
+            agentSteps: assistantMsg.agentSteps,
+            ragCitations: assistantMsg.ragCitations,
+            model: assistantMsg.model,
+            isMock: assistantMsg.isMock,
+            fallbackReason: assistantMsg.fallbackReason,
+            usage: assistantMsg.usage,
+            createdAt: assistantMsg.createdAt,
+          },
+        ]
+      }
 
-    const contextSlice = conv.messages.slice(0, idx + 1)
-    await streamIntoAssistantMessage(conv, assistantMsg, contextSlice, true)
+      const contextSlice = conv.messages.slice(0, idx + 1)
+      await streamIntoAssistantMessage(conv, assistantMsg, contextSlice, true)
+    } finally {
+      userMsg.isRetrying = false
+    }
   }
 
   /**
-   * 端侧轻量 RAG 本地文档切片与挂载 (PRD 6.2)
+   * 端侧轻量 RAG 本地文档切片与挂载：380 字符滑动窗口 + 64 字符重叠（原文零上传服务端）
    */
-  async function addRagDocument(file: File): Promise<Attachment> {
-    const text = await file.text()
-    const rawParagraphs = text
-      .split(/\n{2,}/)
-      .map((p) => p.trim())
-      .filter((p) => p.length > 10)
+  function attachRagTextDocument(
+    name: string,
+    text: string,
+    size: number,
+    mimeType = 'text/plain',
+  ): Attachment {
+    const existing = ragDocuments.value.find((d) => d.name === name)
+    if (existing) {
+      removeRagDocument(existing.id)
+    }
 
-    const chunks: RagChunk[] = (rawParagraphs.length > 0 ? rawParagraphs : [text])
-      .slice(0, 20)
-      .map((content, idx) => ({
-        index: activeRagChunks.value.length + idx + 1,
-        docName: file.name,
-        chunkId: `${file.name}_c${idx + 1}`,
-        content: content.slice(0, 600),
-        score: Number((0.95 - idx * 0.03).toFixed(2)),
-      }))
-
+    const chunks = chunkDocumentText(name, text, 380, 64, 60)
     const attachment: Attachment = {
       id: createId('doc'),
-      name: file.name,
-      size: file.size,
-      type: file.type || 'text/plain',
+      name,
+      size,
+      type: mimeType || 'text/plain',
       content: text,
       chunksCount: chunks.length,
     }
@@ -505,6 +746,24 @@ export const useChatStore = defineStore('chat', () => {
     return attachment
   }
 
+  async function addRagDocument(file: File): Promise<Attachment> {
+    const text = await file.text()
+    return attachRagTextDocument(file.name, text, file.size, file.type || 'text/plain')
+  }
+
+  function mountBuiltinWhitepaper(): boolean {
+    if (ragDocuments.value.some((d) => d.name === BUILTIN_WHITEPAPER_DOC.name)) {
+      return false
+    }
+    attachRagTextDocument(
+      BUILTIN_WHITEPAPER_DOC.name,
+      BUILTIN_WHITEPAPER_DOC.content,
+      BUILTIN_WHITEPAPER_DOC.content.length,
+      'text/markdown',
+    )
+    return true
+  }
+
   function removeRagDocument(docId: string) {
     const doc = ragDocuments.value.find((d) => d.id === docId)
     ragDocuments.value = ragDocuments.value.filter((d) => d.id !== docId)
@@ -512,42 +771,34 @@ export const useChatStore = defineStore('chat', () => {
       activeRagChunks.value = activeRagChunks.value.filter(
         (c) => c.docName !== doc.name,
       )
+      if (highlightedRagChunk.value?.docName === doc.name) {
+        highlightedRagChunk.value = null
+      }
     }
   }
 
+  function clearRagDocuments() {
+    ragDocuments.value = []
+    activeRagChunks.value = []
+    highlightedRagChunk.value = null
+  }
+
   function retrieveTopRagChunks(query: string, topK = 3): RagChunk[] {
-    if (activeRagChunks.value.length === 0) return []
-    const terms = query
-      .toLowerCase()
-      .split(/[\s,，。？！?!;；]+/)
-      .filter((t) => t.length >= 2)
-
-    const scored = activeRagChunks.value.map((chunk) => {
-      let hitScore = 0.65
-      const lower = chunk.content.toLowerCase()
-      for (const term of terms) {
-        if (lower.includes(term)) {
-          hitScore += 0.12
-        }
-      }
-      return {
-        ...chunk,
-        score: Math.min(0.99, Number(hitScore.toFixed(2))),
-      }
-    })
-
-    return scored
-      .sort((a, b) => b.score - a.score)
-      .slice(0, topK)
-      .map((c, idx) => ({ ...c, index: idx + 1 }))
+    return scoreRagChunks(activeRagChunks.value, query, topK)
   }
 
   /**
    * 发送新消息并开启 SSE 流式响应
    */
-  async function sendMessage(rawContent?: string): Promise<void> {
-    const text = (rawContent ?? inputDraft.value).trim()
-    if (!text || isGenerating.value) return
+  async function sendMessage(
+    rawContent?: string,
+    options?: { kind?: 'ask_reply'; continueAssistantId?: string; askKey?: string },
+  ): Promise<void> {
+    const rawText = (rawContent ?? inputDraft.value).trim()
+    const attachedImages =
+      options?.kind === 'ask_reply' ? [] : [...pendingImages.value]
+    if ((!rawText && attachedImages.length === 0) || isGenerating.value) return
+    const text = rawText || '请描述并分析这张图片的内容。'
 
     const quotaStore = useQuotaStore()
     const configStore = useConfigStore()
@@ -565,9 +816,20 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     const historyText = conv.messages.map((m) => m.content).join('\n')
-    const estimatedTotalTokens = quotaStore.estimateTokens(
-      `${configStore.systemPrompt}\n${historyText}\n${text}`,
+    const ragPreviewText =
+      activeRagChunks.value.length > 0
+        ? retrieveTopRagChunks(text, 3)
+            .map((c) => c.content)
+            .join('\n')
+        : ''
+    const currentImagesTokens = attachedImages.reduce(
+      (sum, img) => sum + estimateImageTokens(img.detail),
+      0,
     )
+    const estimatedTotalTokens =
+      quotaStore.estimateTokens(
+        `${configStore.systemPrompt}\n${ragPreviewText}\n${historyText}\n${text}`,
+      ) + currentImagesTokens
 
     if (
       !quotaStore.unlimited &&
@@ -587,14 +849,18 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     inputDraft.value = ''
+    if (attachedImages.length > 0) {
+      pendingImages.value = []
+    }
 
     const now = Date.now()
     const userMsg: Message = {
       id: createId('msg_u'),
       conversationId: conv.id,
       role: 'user',
+      kind: options?.kind,
       content: text,
-      attachments: [...ragDocuments.value],
+      attachments: [...ragDocuments.value, ...attachedImages],
       createdAt: now,
     }
 
@@ -604,6 +870,42 @@ export const useChatStore = defineStore('chat', () => {
 
     conv.messages.push(userMsg)
     conv.updatedAt = now
+
+    if (options?.continueAssistantId) {
+      const targetAssistant = conv.messages.find(
+        (m) => m.id === options.continueAssistantId && m.role === 'assistant',
+      )
+      if (targetAssistant) {
+        const beforeContent = targetAssistant.content || ''
+        const beforeLen = beforeContent.trim().length
+        await streamIntoAssistantMessage(
+          conv,
+          targetAssistant,
+          conv.messages,
+          false,
+          true,
+        )
+        const afterContent = targetAssistant.content || ''
+        const addedPart = afterContent.slice(beforeContent.length).trim()
+        const failedOrDisconnected =
+          afterContent.trim().length <= beforeLen ||
+          addedPart.length === 0 ||
+          addedPart.includes('流式异常') ||
+          addedPart.includes('连接中断') ||
+          addedPart.includes('STREAM_FAILED')
+        if (failedOrDisconnected && options.askKey) {
+          // 问答续接中断或未收到有效回复：回滚提交状态，让用户可再次填写或重发
+          targetAssistant.content = beforeContent
+          const askReplyIdx = conv.messages.findIndex((m) => m.id === userMsg.id)
+          if (askReplyIdx >= 0) {
+            conv.messages.splice(askReplyIdx, 1)
+          }
+          clearAskUserSubmitted(options.askKey, true)
+          void persistConversation(conv)
+        }
+        return
+      }
+    }
 
     const assistantMsg: Message = {
       id: createId('msg_a'),
@@ -639,6 +941,7 @@ export const useChatStore = defineStore('chat', () => {
     assistantMsg: Message,
     contextMessages: Message[],
     isNewVersionBranch: boolean,
+    appendToExisting: boolean = false,
   ): Promise<void> {
     const configStore = useConfigStore()
     const quotaStore = useQuotaStore()
@@ -647,27 +950,107 @@ export const useChatStore = defineStore('chat', () => {
     const controller = new AbortController()
     abortController.value = controller
 
+    const prevContent = assistantMsg.content || ''
+    const unclosedFence =
+      appendToExisting &&
+      ((prevContent.match(/^\s*`{3,}/gm)?.length ?? 0) % 2 === 1)
+
     assistantMsg.isStreaming = true
     assistantMsg.isThinking = configStore.enableThinking
-    assistantMsg.content = ''
+    assistantMsg.finishReason = undefined
+    assistantMsg.content =
+      appendToExisting && prevContent
+        ? unclosedFence
+          ? prevContent
+          : `${prevContent.trimEnd()}\n\n`
+        : ''
     assistantMsg.thinkingContent = configStore.enableThinking ? '' : null
     assistantMsg.thinkingDurationMs = 0
-    assistantMsg.agentSteps = []
-    assistantMsg.ragCitations = []
+    assistantMsg.agentSteps = appendToExisting && assistantMsg.agentSteps ? assistantMsg.agentSteps : []
+    if (!appendToExisting) {
+      assistantMsg.ragCitations = []
+    }
     assistantMsg.model = configStore.selectedModel
 
+    const filteredContext = contextMessages.filter((m) => {
+      if (m.role !== 'assistant') return true
+      if (m.isMock) return false
+      const c = m.content || ''
+      return (
+        !c.startsWith('### 深度认知分析报告') &&
+        !c.includes('XCWeb 智能体核心给出如下结构化洞察')
+      )
+    })
+
+    const latestUserPrompt =
+      [...contextMessages].reverse().find((m) => m.role === 'user')?.content || ''
+    const matchedRagChunks =
+      activeRagChunks.value.length > 0 && latestUserPrompt
+        ? retrieveTopRagChunks(latestUserPrompt, 3)
+        : []
+    if (!appendToExisting || matchedRagChunks.length > 0) {
+      assistantMsg.ragCitations = matchedRagChunks
+    }
+
+    // 倒序分配 10MB 原始图片预算，确保最新一轮用户上传的图片优先完整发往 DeepSeek Vision API
+    let remainingImageBytes = MAX_TOTAL_IMAGES_BYTES
+    const mappedContext: ChatCompletionRequest['messages'] = new Array(filteredContext.length)
+    for (let i = filteredContext.length - 1; i >= 0; i--) {
+      const m = filteredContext[i]
+      if (m.role === 'user') {
+        const imageAtts = (m.attachments ?? []).filter(
+          (att) => att.isImage && isAllowedImageDataUrl(att.dataUrl),
+        )
+        if (imageAtts.length > 0) {
+          const keptImages: Attachment[] = []
+          const droppedNames: string[] = []
+          for (const img of imageAtts) {
+            const bytes = img.size || Math.floor(((img.dataUrl?.length ?? 0) * 3) / 4)
+            if (bytes <= remainingImageBytes) {
+              keptImages.push(img)
+              remainingImageBytes -= bytes
+            } else {
+              droppedNames.push(img.name)
+            }
+          }
+          const textWithNotes =
+            droppedNames.length > 0
+              ? `${m.content}\n[历史图片已省略以控制请求体积：${droppedNames.join('、')}]`
+              : m.content
+          mappedContext[i] = {
+            role: m.role,
+            content: buildMultimodalContent(textWithNotes, keptImages),
+          }
+          continue
+        }
+      }
+      mappedContext[i] = {
+        role: m.role,
+        content: m.content,
+      }
+    }
+
+    const userPreference = configStore.systemPrompt.trim()
     const requestBody: ChatCompletionRequest = {
       conversationId: conv.id,
+      scope: 'chat',
+      disabledSkills:
+        configStore.disabledSkills.length > 0 ? [...configStore.disabledSkills] : undefined,
       model: configStore.selectedModel,
       messages: [
-        { role: 'system', content: configStore.systemPrompt },
-        ...contextMessages.map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
+        ...(userPreference ? [{ role: 'system' as const, content: userPreference }] : []),
+        ...mappedContext,
       ],
+      ragContext: matchedRagChunks.length > 0 ? matchedRagChunks : undefined,
       enableThinking: configStore.enableThinking,
       enableAgent: configStore.enableAgent,
+      enableCardMode: configStore.enableCardMode,
+      customTools: configStore.enabledCustomTools.map((t) => ({
+        name: t.name,
+        title: t.title,
+        description: t.description,
+        paramsHint: t.paramsHint,
+      })),
       temperature: 0.7,
     }
 
@@ -700,6 +1083,7 @@ export const useChatStore = defineStore('chat', () => {
         model: assistantMsg.model,
         isMock: assistantMsg.isMock,
         fallbackReason: assistantMsg.fallbackReason,
+        finishReason: assistantMsg.finishReason,
         usage: assistantMsg.usage,
         createdAt: Date.now(),
       }
@@ -852,7 +1236,7 @@ export const useChatStore = defineStore('chat', () => {
       assistantMsg.usage = payload as unknown as SSEUsageEvent
     } else if (eventType === 'error') {
       const err = payload as unknown as SSEErrorEvent
-      assistantMsg.content += `\n\n> ⚠️ ${err.message || '流式输出中断'}`
+      assistantMsg.content += `\n\n> **流式异常**：${err.message || '流式输出中断'}`
     } else if (eventType === 'done') {
       const _done = payload as unknown as SSEDoneEvent
       assistantMsg.isThinking = false
@@ -885,7 +1269,7 @@ export const useChatStore = defineStore('chat', () => {
     assistantMsg.fallbackReason = 'OFFLINE_OR_NO_API_KEY'
 
     const userPrompt =
-      req.messages[req.messages.length - 1]?.content || '你好'
+      extractMessageText(req.messages[req.messages.length - 1]?.content) || '你好'
 
     if (req.enableAgent) {
       const mockSteps: AgentStep[] = [
@@ -989,6 +1373,16 @@ export const useChatStore = defineStore('chat', () => {
     isGenerating.value = false
   }
 
+  async function continueTruncatedMessage(assistantMsgId: string): Promise<void> {
+    await sendMessage(
+      '请紧接上文被截断处继续输出剩余内容，不要重复已生成部分，如有未闭合代码块请直接补全并闭合。',
+      {
+        kind: 'ask_reply',
+        continueAssistantId: assistantMsgId,
+      },
+    )
+  }
+
   function registerCustomStreamExecutor(
     executor: (
       req: ChatCompletionRequest,
@@ -1012,13 +1406,25 @@ export const useChatStore = defineStore('chat', () => {
     retryTargetAssistantId,
     inputDraft,
     ragDocuments,
+    pendingImages,
     activeRagChunks,
     highlightedRagChunk,
+    submittedAskUserAnswers,
+    submittedAskUserDetails,
+    askRetryNeededIds,
+    dismissedAskUserIds,
+    forceOpenAskKey,
+    markAskUserSubmitted,
+    clearAskUserSubmitted,
+    dismissAskUser,
+    reopenAskUser,
+    clearDismissedAskUsers,
     loadConversations,
     createNewConversation,
     selectConversation,
     deleteConversation,
     persistConversation,
+    updateMessageArtifactCode,
     syncConversationsWithCloud,
     toggleIncognito,
     setIncognito,
@@ -1027,9 +1433,16 @@ export const useChatStore = defineStore('chat', () => {
     clearLosslessRetryState,
     executeLosslessRetry,
     addRagDocument,
+    addPendingImageFiles,
+    removePendingImage,
+    updatePendingImageDetail,
+    clearPendingImages,
+    mountBuiltinWhitepaper,
     removeRagDocument,
+    clearRagDocuments,
     retrieveTopRagChunks,
     sendMessage,
+    continueTruncatedMessage,
     stopGeneration,
     registerCustomStreamExecutor,
   }

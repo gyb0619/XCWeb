@@ -88,16 +88,23 @@ export async function handleHttpErrorResponse(response: Response, url?: string):
       message,
     }
     quotaStore.triggerContextTooLong(ctxError)
-  } else if (response.status === 401 || response.status === 403) {
+  } else if (
+    response.status === 401 ||
+    code === 'FINGERPRINT_MISMATCH' ||
+    code === 'GUEST_SESSION_REVOKED'
+  ) {
     const isAuthEndpoint =
       url &&
       (url.includes('/api/auth/guest') ||
         url.includes('/api/auth/login') ||
         url.includes('/api/auth/register') ||
         url.includes('/api/auth/demo-switch') ||
+        url.includes('/api/auth/send-code') ||
+        url.includes('/api/auth/reset-password') ||
         url.includes('/api/auth/me'))
     const isQuotaStatus = url && url.includes('/api/quota/status')
 
+    // 仅在 401 或明确游客会话失效时重置登录态；普通 403 权限不足严禁踢回游客模式
     if (!isAuthEndpoint && !isQuotaStatus) {
       authStore.handleUnauthorized(message)
     }

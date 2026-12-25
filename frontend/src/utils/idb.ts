@@ -58,14 +58,35 @@ export async function idbGetConversations(ownerKey: string): Promise<Conversatio
     return await new Promise<Conversation[]>((resolve, reject) => {
       const tx = db.transaction(STORE_CONVERSATIONS, 'readonly')
       const store = tx.objectStore(STORE_CONVERSATIONS)
-      const index = store.index('by_owner')
-      const req = index.getAll(IDBKeyRange.only(ownerKey))
+      const isGuestOwner = ownerKey.startsWith('guest_')
+      const req = isGuestOwner
+        ? store.getAll()
+        : store.index('by_owner').getAll(IDBKeyRange.only(ownerKey))
 
       req.onsuccess = () => {
         const rows = (req.result as StoredConversationRecord[]) || []
-        const list = rows
-          .map((r) => r.conversation)
-          .sort((a, b) => b.updatedAt - a.updatedAt)
+        const filteredRows = isGuestOwner
+          ? rows.filter(
+              (r) =>
+                r.ownerKey === ownerKey ||
+                (r.ownerKey.startsWith('guest_') &&
+                  (r.conversation?.messages?.length ?? 0) > 0),
+            )
+          : rows
+
+        const deduped = new Map<string, Conversation>()
+        for (const r of filteredRows) {
+          const conv = r.conversation
+          if (!conv || !conv.id) continue
+          const prev = deduped.get(conv.id)
+          if (!prev || conv.updatedAt >= prev.updatedAt) {
+            deduped.set(conv.id, conv)
+          }
+        }
+
+        const list = Array.from(deduped.values()).sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        )
         resolve(list)
       }
       req.onerror = () => reject(req.error)

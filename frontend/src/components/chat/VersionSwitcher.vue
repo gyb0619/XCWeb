@@ -162,12 +162,12 @@ watch(
       <slot />
     </div>
 
-    <!-- 底部持久版本控制栏：原位微调，不整体重建 DOM (PRD 4.3) -->
-    <div
-      v-if="totalVersions > 1"
-      data-motion-anchor="parallax-version-switcher"
-      class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-elevated/75 border border-subtle text-xs select-none shadow-sm"
-    >
+    <!-- 底部持久版本控制栏：水平居中展示，原位微调不整体重建 DOM (PRD 4.3) -->
+    <div v-if="totalVersions > 1" class="flex justify-center w-full">
+      <div
+        data-motion-anchor="parallax-version-switcher"
+        class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-elevated/75 border border-subtle text-xs select-none shadow-sm"
+      >
       <Layers class="w-3.5 h-3.5 text-primary-light shrink-0" />
 
       <button
@@ -221,6 +221,7 @@ watch(
       >
         · Mock分支
       </span>
+      </div>
     </div>
   </div>
 </template>

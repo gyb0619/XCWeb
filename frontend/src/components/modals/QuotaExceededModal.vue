@@ -11,6 +11,7 @@ import {
 } from 'lucide-vue-next'
 import { useQuotaStore } from '@/stores/quotaStore'
 import { useAuthStore } from '@/stores/authStore'
+import { useBackdropClose } from '@/composables/useBackdropClose'
 
 const quotaStore = useQuotaStore()
 const authStore = useAuthStore()
@@ -19,6 +20,10 @@ function handleGoToLogin() {
   quotaStore.dismissModals()
   authStore.openAuthOverlay('register')
 }
+
+const { onBackdropMouseDown, onBackdropClick } = useBackdropClose(() => {
+  quotaStore.dismissModals()
+})
 </script>
 
 <template>
@@ -26,6 +31,8 @@ function handleGoToLogin() {
   <div
     v-if="quotaStore.showGuestUpgradeModal"
     class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md"
+    @mousedown="onBackdropMouseDown"
+    @click="onBackdropClick"
   >
     <div
       class="relative w-full max-w-md rounded-2xl glass-modal p-6 border border-primary/40 shadow-cyber-glow space-y-5 animate-slide-up"

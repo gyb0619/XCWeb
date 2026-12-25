@@ -11,6 +11,7 @@ import {
   RefreshCw,
 } from 'lucide-vue-next'
 import { useConfigStore } from '@/stores/configStore'
+import { useBackdropClose } from '@/composables/useBackdropClose'
 import { apiRequest } from '@/utils/apiClient'
 import type {
   AdminModelInfo,
@@ -149,12 +150,18 @@ onMounted(() => {
     void fetchAdminData()
   }
 })
+
+const { onBackdropMouseDown, onBackdropClick } = useBackdropClose(() => {
+  configStore.showAdminModal = false
+})
 </script>
 
 <template>
   <div
     v-if="configStore.showAdminModal"
     class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md"
+    @mousedown="onBackdropMouseDown"
+    @click="onBackdropClick"
   >
     <div
       class="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl glass-modal border border-cyber-cyan/35 overflow-hidden animate-slide-up"

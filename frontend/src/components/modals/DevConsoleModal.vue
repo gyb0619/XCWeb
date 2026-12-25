@@ -25,9 +25,11 @@ import {
   ShieldAlert,
 } from 'lucide-vue-next'
 import { useConfigStore } from '@/stores/configStore'
+import { useBackdropClose } from '@/composables/useBackdropClose'
 import { useChatStore } from '@/stores/chatStore'
 import { useQuotaStore } from '@/stores/quotaStore'
 import { apiRequest, buildAuthHeaders } from '@/utils/apiClient'
+import { normalizeDevMetrics, type RawDevMetricsPayload } from '@/utils/devMetrics'
 import type { AgentStep, DevMetrics, RequestLogItem } from '@/types/api'
 
 const configStore = useConfigStore()
@@ -377,26 +379,19 @@ async function loadDevData() {
   isLoading.value = true
   try {
     const [mRes, rRes] = await Promise.allSettled([
-      apiRequest<DevMetrics>('/api/dev/metrics'),
+      apiRequest<RawDevMetricsPayload>('/api/dev/metrics'),
       apiRequest<RequestLogItem[] | { requests?: RequestLogItem[] }>(
         '/api/dev/requests?limit=50',
       ),
     ])
 
-    if (mRes.status === 'fulfilled' && mRes.value) {
-      const incoming = mRes.value
-      metrics.value = {
-        ...incoming,
-        tokenHeatmap:
-          incoming.tokenHeatmap && incoming.tokenHeatmap.length > 10
-            ? incoming.tokenHeatmap
-            : generateDefaultHeatmap(),
-      }
-    }
     if (rRes.status === 'fulfilled' && rRes.value) {
       const val = rRes.value
       const list = Array.isArray(val) ? val : (val.requests ?? [])
       if (list.length > 0) requestLogs.value = list
+    }
+    if (mRes.status === 'fulfilled' && mRes.value) {
+      metrics.value = normalizeDevMetrics(mRes.value, requestLogs.value, metrics.value)
     }
   } finally {
     isLoading.value = false
@@ -495,10 +490,11 @@ function renderMetricsCharts() {
         tooltip: {
           position: 'top',
           formatter: (params: unknown) => {
-            const p = params as { value: [number, number, number] }
-            const h = HOURS_LABELS[p.value[0]] ?? `${p.value[0]}:00`
-            const d = DAYS_LABELS[p.value[1]] ?? ''
-            return `${d} ${h}<br/>Token 消耗: <strong>${p.value[2].toLocaleString()}</strong>`
+            const p = params as { value?: [number, number, number] }
+            const val = p.value ?? [0, 0, 0]
+            const h = HOURS_LABELS[val[0]] ?? `${val[0]}:00`
+            const d = DAYS_LABELS[val[1]] ?? ''
+            return `${d} ${h}<br/>Token 消耗: <strong>${(val[2] ?? 0).toLocaleString()}</strong>`
           },
         },
         grid: { top: 12, left: 12, right: 16, bottom: 28, containLabel: true },
@@ -516,7 +512,7 @@ function renderMetricsCharts() {
         },
         visualMap: {
           min: 0,
-          max: 5000,
+          max: Math.max(1000, ...normalizedData.map((item) => Number(item[2] ?? 0))),
           calculable: false,
           orient: 'horizontal',
           left: 'center',
@@ -548,7 +544,7 @@ function renderMetricsCharts() {
 function exportDebugSnapshotJson() {
   const snapshot = {
     exportedAt: new Date().toISOString(),
-    platform: 'XCWeb Dev Console v1.0',
+    platform: 'XCWeb Dev Console v2.0',
     securityNotice: 'REDACTED_SNAPSHOT_NO_SECRETS_OR_KEYS',
     selectedModel: configStore.selectedModel,
     theme: configStore.theme,
@@ -612,18 +608,24 @@ onBeforeUnmount(() => {
   throughputChart?.dispose()
   heatmapChart?.dispose()
 })
+
+const { onBackdropMouseDown, onBackdropClick } = useBackdropClose(() => {
+  configStore.showDevConsoleModal = false
+})
 </script>
 
 <template>
   <div
     v-if="configStore.showDevConsoleModal"
     class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
+    @mousedown="onBackdropMouseDown"
+    @click="onBackdropClick"
   >
     <div
       class="w-full max-w-5xl max-h-[88vh] flex flex-col rounded-2xl glass-modal border border-indigo-500/40 overflow-hidden animate-slide-up"
     >
       <!-- 顶部标题栏 + 导出 JSON 调试数据按钮 -->
-      <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-subtle">
+      <div class="shrink-0 flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-subtle">
         <div class="flex items-center gap-2.5">
           <div
             class="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-indigo-300"
@@ -675,7 +677,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 四个核心功能区 Tab 导航 -->
-      <div class="flex items-center gap-1 px-6 pt-2.5 border-b border-subtle bg-elevated/30 overflow-x-auto">
+      <div class="shrink-0 flex items-center gap-1 px-6 pt-2.5 border-b border-subtle bg-elevated/30 overflow-x-auto">
         <button
           type="button"
           class="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap"
@@ -829,19 +831,19 @@ onBeforeUnmount(() => {
             <div class="p-3.5 rounded-xl bg-elevated/50 border border-subtle">
               <div class="text-[11px] text-muted">累计 API 请求总数</div>
               <div class="text-xl font-bold font-mono text-main mt-1">
-                {{ metrics.totalRequests.toLocaleString() }}
+                {{ (metrics.totalRequests ?? 0).toLocaleString() }}
               </div>
             </div>
             <div class="p-3.5 rounded-xl bg-elevated/50 border border-subtle">
               <div class="text-[11px] text-muted">平均端到端响应延迟</div>
               <div class="text-xl font-bold font-mono text-cyber-cyan mt-1">
-                {{ metrics.avgLatencyMs }} ms
+                {{ metrics.avgLatencyMs ?? 0 }} ms
               </div>
             </div>
             <div class="p-3.5 rounded-xl bg-elevated/50 border border-subtle">
               <div class="text-[11px] text-muted">Mock 自动降级触发率</div>
               <div class="text-xl font-bold font-mono text-amber-400 mt-1">
-                {{ (metrics.mockFallbackRate * 100).toFixed(1) }}%
+                {{ ((metrics.mockFallbackRate ?? 0) * 100).toFixed(1) }}%
               </div>
             </div>
           </div>
@@ -881,8 +883,8 @@ onBeforeUnmount(() => {
                     {{ m.model }}
                   </div>
                   <div class="flex items-center justify-between text-[11px] text-muted font-mono">
-                    <span>{{ m.count }} 次调用</span>
-                    <span class="text-cyber-cyan">{{ m.tokens.toLocaleString() }} Tokens</span>
+                    <span>{{ m.count ?? 0 }} 次调用</span>
+                    <span class="text-cyber-cyan">{{ (m.tokens ?? 0).toLocaleString() }} Tokens</span>
                   </div>
                 </div>
               </div>

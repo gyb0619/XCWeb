@@ -12,8 +12,10 @@ export type MessageRole = 'user' | 'assistant' | 'system'
 export interface UserInfo {
   id: number
   username: string
+  nickname?: string | null
   email?: string | null
   role: UserRole
+  loginCount?: number | null
   createdAt?: string
 }
 
@@ -77,6 +79,7 @@ export interface ContextTooLongError {
 
 export interface ModelInfo {
   id: string
+  upstreamModelId?: string
   name: string
   provider: string
   description: string
@@ -84,20 +87,41 @@ export interface ModelInfo {
   enabled: boolean
   isDefault: boolean
   isMock: boolean
+  isPrivate?: boolean
+  isOwner?: boolean
+  canManage?: boolean
+  ownerUserId?: number | null
   keyConfigured?: boolean
   baseUrl?: string
   apiKey?: string
   hasApiKey?: boolean
 }
 
+export interface ModelConnectivityTestResult {
+  ok: boolean
+  statusCode: number
+  latencyMs: number
+  message: string
+}
+
 export interface AdminModelInfo extends ModelInfo {
   keyConfigured: boolean
+}
+
+export interface EncryptedEnvKeyItem {
+  varName: string
+  provider: string
+  baseUrl: string
+  maskedKey: string
+  encryptedToken: string
+  cipherPreview: string
 }
 
 export interface ImportEnvResponse {
   success: boolean
   consentGranted: boolean
   detectedVariables: string[]
+  encryptedEnvKeys?: EncryptedEnvKeyItem[]
   updatedCount: number
   message: string
   models: AdminModelInfo[]
@@ -120,6 +144,7 @@ export interface ModelUpdatePayload {
 export interface ModelsListResponse {
   defaultModel: string
   allExternalKeysMissing: boolean
+  allowUserEnvImport?: boolean
   models: ModelInfo[]
 }
 
@@ -148,7 +173,18 @@ export interface RagChunk {
   chunkId: string
   content: string
   score: number
+  startOffset?: number
+  endOffset?: number
 }
+
+export type ImageDetailLevel = 'auto' | 'low' | 'high' | 'original'
+
+export type ContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: ImageDetailLevel } }
+  | { type: 'file'; file_id: string }
+
+export type ChatMessageContent = string | ContentBlock[]
 
 export interface Attachment {
   id: string
@@ -157,6 +193,11 @@ export interface Attachment {
   type: string
   content?: string
   chunksCount?: number
+  isImage?: boolean
+  dataUrl?: string
+  detail?: ImageDetailLevel
+  width?: number
+  height?: number
 }
 
 export interface SSEMetaEvent {
@@ -199,6 +240,7 @@ export interface MessageVersion {
   model?: string
   isMock?: boolean
   fallbackReason?: string | null
+  finishReason?: string
   usage?: SSEUsageEvent
   createdAt: number
 }
@@ -207,6 +249,7 @@ export interface Message {
   id: string
   conversationId: string
   role: MessageRole
+  kind?: 'ask_reply'
   content: string
   thinkingContent?: string | null
   thinkingDurationMs?: number
@@ -223,6 +266,7 @@ export interface Message {
   model?: string
   isMock?: boolean
   fallbackReason?: string | null
+  finishReason?: string
   usage?: SSEUsageEvent
   createdAt: number
 }
@@ -243,7 +287,30 @@ export interface UserSettings {
   defaultModel: string
   enableThinking: boolean
   enableAgent: boolean
+  enableCardMode?: boolean
+  disabledSkills?: string[]
   updatedAt?: number
+}
+
+export type SkillScope = 'chat' | 'ui_studio'
+
+export interface SkillCatalogItem {
+  id: string
+  title: string
+  description: string
+  scope: SkillScope
+  version: string
+  locked: boolean
+  alwaysOn: boolean
+  requiresCardMode: boolean
+  triggers: string[]
+  deepTriggers: string[]
+  referenceNames: string[]
+}
+
+export interface SkillDetailResponse extends SkillCatalogItem {
+  body: string
+  references: Record<string, string>
 }
 
 export interface SyncSettingsResponse {
@@ -303,20 +370,46 @@ export interface RequestLogItem {
   isMock: boolean
   promptTokens: number
   completionTokens: number
+  totalTokens?: number
   latencyMs: number
   status: string
   createdAt: number
 }
 
+export interface CustomTool {
+  id: string
+  name: string
+  title: string
+  description: string
+  paramsHint: string
+  handlerCode: string
+  enabled: boolean
+  isPublic?: boolean
+  isOwner?: boolean
+  canManage?: boolean
+  ownerUserId?: number | null
+  createdBy?: string
+  createdAt?: number
+}
+
 export interface ChatCompletionRequest {
   conversationId: string
+  scope?: SkillScope
+  disabledSkills?: string[]
   model: string
   messages: Array<{
     role: MessageRole
-    content: string
+    content: ChatMessageContent
   }>
   enableThinking: boolean
   enableAgent: boolean
+  enableCardMode?: boolean
   ragContext?: RagChunk[]
+  customTools?: Array<{
+    name: string
+    title: string
+    description: string
+    paramsHint: string
+  }>
   temperature?: number
 }

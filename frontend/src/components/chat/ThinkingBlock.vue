@@ -14,7 +14,7 @@ const props = withDefaults(
     thinkingContent: '',
     isThinking: false,
     durationMs: 0,
-    defaultCollapsed: false,
+    defaultCollapsed: true,
   },
 )
 
@@ -87,6 +87,8 @@ watch(
       }
       if (wasThinking) {
         justCompleted.value = true
+        // 思考结束后平滑自动折叠思考链；用户后续仍可手动展开查看
+        isCollapsed.value = true
         emit('thinking-complete', props.messageId)
       }
     }

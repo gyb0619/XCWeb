@@ -10,8 +10,12 @@ import type {
   SSEUsageEvent,
 } from '@/types/api'
 import { buildAuthHeaders, handleHttpErrorResponse } from '@/utils/apiClient'
+import { buildMissingAnswerNotice } from '@/utils/streamNotice'
+import { countContentImages, extractMessageText } from '@/utils/vision'
 import { useQuotaStore } from '@/stores/quotaStore'
 import { useAuthStore } from '@/stores/authStore'
+
+export { buildMissingAnswerNotice }
 
 /**
  * 客户端 <think>...</think> 标签流式剥离状态机
@@ -123,6 +127,7 @@ export function useChatStream() {
     const authStore = useAuthStore()
     isStreaming.value = true
     streamError.value = null
+    assistantMsg.finishReason = undefined
 
     const startTime = performance.now()
 
@@ -147,7 +152,7 @@ export function useChatStream() {
         body: JSON.stringify(req),
         signal,
       })
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
         await authStore.loginAsGuest(true)
         headers = await buildAuthHeaders({
           'Content-Type': 'application/json',
@@ -196,6 +201,7 @@ export function useChatStream() {
     let buffer = ''
     let currentEvent = 'message'
     let hasReceivedValidChunk = false
+    const streamState = { finishReason: 'stop' }
 
     try {
       while (true) {
@@ -224,6 +230,7 @@ export function useChatStream() {
                 assistantMsg,
                 startTime,
                 thinkNormalizer,
+                streamState,
               )
             } catch {
               // 兼容非 JSON 纯文本帧
@@ -258,11 +265,20 @@ export function useChatStream() {
       }
 
       // 若流意外为空（上游异常关闭且未发任何片段），平滑降级到 Mock
-      if (!hasReceivedValidChunk && !assistantMsg.content) {
+      if (
+        !hasReceivedValidChunk &&
+        !assistantMsg.content &&
+        !(assistantMsg.thinkingContent ?? '').trim()
+      ) {
         await runHighFidelityMockStream(req, assistantMsg, signal)
         return
       }
 
+      if (!assistantMsg.content.trim() && (assistantMsg.thinkingContent ?? '').trim()) {
+        assistantMsg.content = buildMissingAnswerNotice(streamState.finishReason)
+      }
+
+      assistantMsg.finishReason = streamState.finishReason
       assistantMsg.isThinking = false
       assistantMsg.isStreaming = false
 
@@ -308,6 +324,7 @@ export function useChatStream() {
     assistantMsg: Message,
     startTime: number,
     thinkNormalizer: ThinkStreamNormalizer,
+    streamState: { finishReason: string },
   ) {
     if (eventType === 'meta') {
       const meta = payload as unknown as SSEMetaEvent
@@ -340,9 +357,13 @@ export function useChatStream() {
     } else if (eventType === 'error') {
       const err = payload as unknown as SSEErrorEvent
       streamError.value = err.message || '流式连接中断'
-      assistantMsg.content += `\n\n> ⚠️ **流式异常 (${err.code || 'STREAM_ERROR'})**：${err.message || '上游连接中断'}`
+      assistantMsg.content += `\n\n> **流式异常 (${err.code || 'STREAM_ERROR'})**：${err.message || '上游连接中断'}`
     } else if (eventType === 'done') {
-      const _done = payload as unknown as SSEDoneEvent
+      const donePayload = payload as unknown as SSEDoneEvent
+      if (donePayload?.finishReason) {
+        streamState.finishReason = donePayload.finishReason
+        assistantMsg.finishReason = donePayload.finishReason
+      }
       if (assistantMsg.isThinking) {
         assistantMsg.isThinking = false
         assistantMsg.thinkingDurationMs = Math.round(
@@ -350,7 +371,6 @@ export function useChatStream() {
         )
       }
       assistantMsg.isStreaming = false
-      void _done
     }
   }
 
@@ -463,8 +483,9 @@ export function useChatStream() {
       })
 
     const userPrompt =
-      req.messages[req.messages.length - 1]?.content ||
+      extractMessageText(req.messages[req.messages.length - 1]?.content) ||
       '请分析 2026 年 AI Native Web 架构趋势并给出对比表格'
+    const attachedImageCount = countContentImages(req.messages[req.messages.length - 1]?.content)
 
     // 1. 标记 meta 降级状态 (mock = true)
     assistantMsg.isMock = true
@@ -473,67 +494,111 @@ export function useChatStream() {
 
     assistantMsg.ragCitations = []
 
-    // 2. 推送 4 阶段 Agent 可视化思考时间轴（规划 -> 工具调用 -> 数据回传 -> 总结分析）
-    const toolMeta = selectAllowlistTool(userPrompt)
-    const plannedSteps: Array<Omit<AgentStep, 'status'>> = [
-      {
-        stepId: 'step_plan_1',
-        phase: 'plan',
-        title: '规划 (Plan) · 意图拆解',
-        toolName: 'planner',
-        input: `用户指令：「${userPrompt.slice(0, 60)}」\n启用深度思考：${req.enableThinking ? '是' : '否'}`,
-        output:
-          '制定 4 步执行计划：① 解析核心问题拓扑 → ② 调用服务端白名单工具采集指标 → ③ 验证状态机与参数空间 → ④ 生成结构化对比表格与结论',
-        durationMs: 86,
-      },
-      {
-        stepId: 'step_tool_2',
-        phase: 'tool',
-        title: '工具调用 (Tool Call)',
-        toolName: toolMeta.toolName,
-        input: toolMeta.toolInput,
-        output: toolMeta.toolOutput,
-        durationMs: 142,
-      },
-      {
-        stepId: 'step_obs_3',
-        phase: 'observation',
-        title: '数据回传 (Data Return)',
-        toolName: 'context_merger',
-        input: `合并工具回传数据与系统状态，完成技术指标校验`,
-        output: `状态机交叉验证完成，已锁定结构化对比关键维度`,
-        durationMs: 68,
-      },
-      {
-        stepId: 'step_syn_4',
-        phase: 'synthesis',
-        title: '总结分析 (Synthesis)',
-        toolName: 'synthesizer',
-        input: '构建多维 Markdown 结构化对比矩阵与架构建议',
-        output: '结构化合成完毕，准备开启思维链与正文流式输出',
-        durationMs: 54,
-      },
-    ]
-
-    assistantMsg.agentSteps = []
-    for (const rawStep of plannedSteps) {
-      const runningStep: AgentStep = {
-        ...rawStep,
-        status: 'running',
-        durationMs: 0,
-      }
-      assistantMsg.agentSteps = [...assistantMsg.agentSteps, runningStep]
-      await sleep(95)
-
-      const completedStep: AgentStep = {
-        ...rawStep,
-        status: 'completed',
-      }
-      assistantMsg.agentSteps = assistantMsg.agentSteps.map((s) =>
-        s.stepId === completedStep.stepId ? completedStep : s,
+    const isReportOrCodeQuery =
+      /(架构|对比|表格|趋势|配额|分析|代码|html|前端|演示|计算器|网页|agent|tool)/i.test(
+        userPrompt,
       )
-      await sleep(55)
+
+    if (!isReportOrCodeQuery) {
+      if (req.enableThinking) {
+        const thinkingStart = performance.now()
+        assistantMsg.isThinking = true
+        assistantMsg.thinkingContent = ''
+        await sleep(120)
+        assistantMsg.thinkingContent = '正在理解您的消息并组织简明回复...'
+        assistantMsg.thinkingDurationMs = Math.max(
+          200,
+          Math.round(performance.now() - thinkingStart),
+        )
+        assistantMsg.isThinking = false
+        await sleep(60)
+      }
+
+      const simpleReply =
+        attachedImageCount > 0
+          ? `已收到你上传的 ${attachedImageCount} 张图片，但当前未能连接后端 DeepSeek 视觉上游接口，暂时无法真实解析图像内容，请检查服务与代理密钥后重试。`
+          : '您好！我是 AI 助手，请问有什么可以帮您？（注：当前未能连接后端上游接口，已切换为本地快速响应）'
+      await sleep(60)
+      assistantMsg.content = simpleReply
+
+      const promptTokens = quotaStore.estimateTokens(userPrompt)
+      const completionTokens = quotaStore.estimateTokens(simpleReply)
+      assistantMsg.usage = {
+        promptTokens,
+        completionTokens,
+        totalTokens: promptTokens + completionTokens,
+        estimated: true,
+        mock: true,
+      }
+      quotaStore.recordCallAndTokens(0, true)
+      return
     }
+
+    // 2. 推送 4 阶段 Agent 可视化思考时间轴（规划 -> 工具调用 -> 数据回传 -> 总结分析）
+    if (req.enableAgent) {
+      const toolMeta = selectAllowlistTool(userPrompt)
+      const plannedSteps: Array<Omit<AgentStep, 'status'>> = [
+        {
+          stepId: 'step_plan_1',
+          phase: 'plan',
+          title: '规划 (Plan) · 意图拆解',
+          toolName: 'planner',
+          input: `用户指令：「${userPrompt.slice(0, 60)}」\n启用深度思考：${req.enableThinking ? '是' : '否'}`,
+          output:
+            '制定 4 步执行计划：① 解析核心问题拓扑 → ② 调用服务端白名单工具采集指标 → ③ 验证状态机与参数空间 → ④ 生成结构化对比表格与结论',
+          durationMs: 86,
+        },
+        {
+          stepId: 'step_tool_2',
+          phase: 'tool',
+          title: '工具调用 (Tool Call)',
+          toolName: toolMeta.toolName,
+          input: toolMeta.toolInput,
+          output: toolMeta.toolOutput,
+          durationMs: 142,
+        },
+        {
+          stepId: 'step_obs_3',
+          phase: 'observation',
+          title: '数据回传 (Data Return)',
+          toolName: 'context_merger',
+          input: `合并工具回传数据与系统状态，完成技术指标校验`,
+          output: `状态机交叉验证完成，已锁定结构化对比关键维度`,
+          durationMs: 68,
+        },
+        {
+          stepId: 'step_syn_4',
+          phase: 'synthesis',
+          title: '总结分析 (Synthesis)',
+          toolName: 'synthesizer',
+          input: '构建多维 Markdown 结构化对比矩阵与架构建议',
+          output: '结构化合成完毕，准备开启思维链与正文流式输出',
+          durationMs: 54,
+        },
+      ]
+
+      assistantMsg.agentSteps = []
+      for (const rawStep of plannedSteps) {
+        const runningStep: AgentStep = {
+          ...rawStep,
+          status: 'running',
+          durationMs: 0,
+        }
+        assistantMsg.agentSteps = [...assistantMsg.agentSteps, runningStep]
+        await sleep(95)
+
+        const completedStep: AgentStep = {
+          ...rawStep,
+          status: 'completed',
+        }
+        assistantMsg.agentSteps = assistantMsg.agentSteps.map((s) =>
+          s.stepId === completedStep.stepId ? completedStep : s,
+        )
+        await sleep(55)
+      }
+    }
+
+    const toolMeta = selectAllowlistTool(userPrompt)
 
     // 3. 流式推送深度思考 (thinking) 增量片段
     const thinkingStart = performance.now()
@@ -591,7 +656,7 @@ export function useChatStream() {
       `| 深度思考抽屉与微动效帧率 | 30 FPS | 60 FPS | 100% |\n`,
       `| 配额防刷拦截准确率 | 55% | 99% | 44% |\n`,
       `| 交互层级清晰度 | 单层堆叠臃肿 | 二级结构收拢 | 显著提升 |\n\n`,
-      `> 💡 **交互提示**：您可以在下方的 **Generative UI 卡片** 中一键切换交互式筛选表格、科技蓝柱状图与折线图。`,
+      `> **交互提示**：您可以在下方的 **Generative UI 卡片** 中一键切换交互式筛选表格、科技蓝柱状图与折线图。`,
     ]
 
     for (const seg of answerSegments) {

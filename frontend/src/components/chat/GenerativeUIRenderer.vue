@@ -7,9 +7,16 @@ import {
   ref,
   watch,
 } from 'vue'
-import * as echarts from 'echarts'
+import type { EChartsType, ComposeOption } from 'echarts/core'
+import type { BarSeriesOption, LineSeriesOption } from 'echarts/charts'
+import type {
+  GridComponentOption,
+  TooltipComponentOption,
+  LegendComponentOption,
+} from 'echarts/components'
 import { marked } from 'marked'
-import hljs from 'highlight.js'
+import hljs from '@/utils/hljs'
+import { sanitizeHtml } from '@/utils/sanitizeHtml'
 import {
   Table2,
   BarChart3,
@@ -52,16 +59,48 @@ const searchQuery = ref<string>('')
 const sortColIndex = ref<number | null>(null)
 const sortOrder = ref<SortOrder>(null)
 
-const chartContainerRef = ref<HTMLElement | null>(null)
-let chartInstance: echarts.ECharts | null = null
-let resizeObserver: ResizeObserver | null = null
+type EChartsCoreModule = typeof import('echarts/core')
+type ChartSeriesOption = BarSeriesOption | LineSeriesOption
+type ChartOption = ComposeOption<
+  | ChartSeriesOption
+  | GridComponentOption
+  | TooltipComponentOption
+  | LegendComponentOption
+>
 
-// Markdown 渲染（集成代码高亮）
+const chartContainerRef = ref<HTMLElement | null>(null)
+let chartInstance: EChartsType | null = null
+let resizeObserver: ResizeObserver | null = null
+let echartsCorePromise: Promise<EChartsCoreModule> | null = null
+
+async function loadEcharts(): Promise<EChartsCoreModule> {
+  if (!echartsCorePromise) {
+    echartsCorePromise = Promise.all([
+      import('echarts/core'),
+      import('echarts/charts'),
+      import('echarts/components'),
+      import('echarts/renderers'),
+    ]).then(([core, charts, components, renderers]) => {
+      core.use([
+        charts.BarChart,
+        charts.LineChart,
+        components.GridComponent,
+        components.TooltipComponent,
+        components.LegendComponent,
+        renderers.CanvasRenderer,
+      ])
+      return core
+    })
+  }
+  return echartsCorePromise
+}
+
+// Markdown 渲染（集成代码高亮与 XSS 消毒）
 const renderedHtml = computed<string>(() => {
   if (!props.content) return ''
   const rawHtml = marked.parse(props.content, { async: false })
   const htmlStr = typeof rawHtml === 'string' ? rawHtml : ''
-  return htmlStr.replace(
+  const highlighted = htmlStr.replace(
     /<pre><code class="language-([\w-]+)">([\s\S]*?)<\/code><\/pre>/g,
     (_match, lang: string, code: string) => {
       const decoded = code
@@ -71,8 +110,8 @@ const renderedHtml = computed<string>(() => {
         .replace(/&quot;/g, '"')
       try {
         if (hljs.getLanguage(lang)) {
-          const highlighted = hljs.highlight(decoded, { language: lang }).value
-          return `<pre class="hljs-pre rounded-xl bg-slate-950/90 p-3.5 overflow-x-auto border border-slate-800 my-2"><code class="hljs language-${lang}">${highlighted}</code></pre>`
+          const codeHtml = hljs.highlight(decoded, { language: lang }).value
+          return `<pre class="hljs-pre rounded-xl bg-slate-950/90 p-3.5 overflow-x-auto border border-slate-800 my-2"><code class="hljs language-${lang}">${codeHtml}</code></pre>`
         }
       } catch {
         // fallback to default code block
@@ -80,6 +119,7 @@ const renderedHtml = computed<string>(() => {
       return `<pre class="hljs-pre rounded-xl bg-slate-950/90 p-3.5 overflow-x-auto border border-slate-800 my-2"><code>${code}</code></pre>`
     },
   )
+  return sanitizeHtml(highlighted)
 })
 
 function cleanMarkdownCell(raw: string): string {
@@ -310,7 +350,7 @@ function exportTableCsv() {
 /**
  * 构建科技深邃蓝（Electric Cyber Blue）ECharts 配置项
  */
-function buildChartOption(): echarts.EChartsOption {
+function buildChartOption(echartsCore: EChartsCoreModule): ChartOption {
   const table = parsedTable.value
   if (!table) return {}
 
@@ -337,7 +377,7 @@ function buildChartOption(): echarts.EChartsOption {
 
   const chartType = activeView.value === 'line' ? 'line' : 'bar'
 
-  const series: echarts.SeriesOption[] = seriesHeaders.map((colName, sIdx) => {
+  const series: ChartSeriesOption[] = seriesHeaders.map((colName, sIdx) => {
     const palette = cyberPalettes[sIdx % cyberPalettes.length]
     const dataValues = rows.map((row, rIdx) => {
       const cell = row[sIdx + 1] ?? ''
@@ -356,7 +396,7 @@ function buildChartOption(): echarts.EChartsOption {
         data: dataValues,
         itemStyle: {
           borderRadius: [6, 6, 0, 0],
-          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          color: new echartsCore.graphic.LinearGradient(0, 0, 0, 1, [
             { offset: 0, color: palette.light },
             { offset: 1, color: palette.main },
           ]),
@@ -381,7 +421,7 @@ function buildChartOption(): echarts.EChartsOption {
         borderWidth: 1.5,
       },
       areaStyle: {
-        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+        color: new echartsCore.graphic.LinearGradient(0, 0, 0, 1, [
           { offset: 0, color: `${palette.light}55` },
           { offset: 1, color: `${palette.main}05` },
         ]),
@@ -454,15 +494,14 @@ function buildChartOption(): echarts.EChartsOption {
 
 async function renderOrUpdateChart() {
   if (activeView.value === 'table' || !parsedTable.value) return
+  const echartsCore = await loadEcharts()
   await nextTick()
   const el = chartContainerRef.value
   if (!el) return
 
-  if (!chartInstance) {
-    chartInstance = echarts.init(el)
-  }
-  chartInstance.setOption(buildChartOption(), true)
-  chartInstance.resize()
+  const instance = chartInstance ?? (chartInstance = echartsCore.init(el))
+  instance.setOption(buildChartOption(echartsCore), true)
+  instance.resize()
 }
 
 function handleWindowResize() {

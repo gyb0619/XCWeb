@@ -154,47 +154,48 @@ async function collapseFromInlineEdit(
   }
 
   isMorphing.value = true
-  const reduced = isReducedMotionPreferred()
+  try {
+    const reduced = isReducedMotionPreferred()
 
-  // 先清除内联尺寸以测量目标气泡的自然宽高
-  resetInlineBoxStyles(bubbleEl)
+    // 先清除内联尺寸以测量目标气泡的自然宽高
+    resetInlineBoxStyles(bubbleEl)
 
-  if (reduced) {
-    bubbleEl.style.opacity = '0.45'
+    if (reduced) {
+      bubbleEl.style.opacity = '0.45'
+      void bubbleEl.offsetWidth
+      bubbleEl.style.transition = `opacity ${REDUCED_DURATION_MS}ms ease-out`
+      bubbleEl.style.opacity = '1'
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, REDUCED_DURATION_MS)
+      })
+      bubbleEl.style.transition = ''
+      bubbleEl.style.opacity = ''
+      return
+    }
+
+    const targetRect = bubbleEl.getBoundingClientRect()
+
+    // 从展开尺寸平滑收拢至目标气泡尺寸
+    bubbleEl.style.transition = 'none'
+    bubbleEl.style.width = `${expandedRect.width}px`
+    bubbleEl.style.height = `${expandedRect.height}px`
+    bubbleEl.style.maxWidth = 'none'
+    bubbleEl.style.overflow = 'hidden'
+    bubbleEl.style.willChange = 'width, height'
+
     void bubbleEl.offsetWidth
-    bubbleEl.style.transition = `opacity ${REDUCED_DURATION_MS}ms ease-out`
-    bubbleEl.style.opacity = '1'
+
+    bubbleEl.style.transition = `width ${COLLAPSE_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1), height ${COLLAPSE_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms ease, border-color 240ms ease`
+    bubbleEl.style.width = `${targetRect.width}px`
+    bubbleEl.style.height = `${targetRect.height}px`
+
     await new Promise<void>((resolve) => {
-      window.setTimeout(resolve, REDUCED_DURATION_MS)
+      window.setTimeout(resolve, COLLAPSE_DURATION_MS)
     })
-    bubbleEl.style.transition = ''
-    bubbleEl.style.opacity = ''
+  } finally {
+    resetInlineBoxStyles(bubbleEl)
     isMorphing.value = false
-    return
   }
-
-  const targetRect = bubbleEl.getBoundingClientRect()
-
-  // 从展开尺寸平滑收拢至目标气泡尺寸
-  bubbleEl.style.transition = 'none'
-  bubbleEl.style.width = `${expandedRect.width}px`
-  bubbleEl.style.height = `${expandedRect.height}px`
-  bubbleEl.style.maxWidth = 'none'
-  bubbleEl.style.overflow = 'hidden'
-  bubbleEl.style.willChange = 'width, height'
-
-  void bubbleEl.offsetWidth
-
-  bubbleEl.style.transition = `width ${COLLAPSE_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1), height ${COLLAPSE_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms ease, border-color 240ms ease`
-  bubbleEl.style.width = `${targetRect.width}px`
-  bubbleEl.style.height = `${targetRect.height}px`
-
-  await new Promise<void>((resolve) => {
-    window.setTimeout(resolve, COLLAPSE_DURATION_MS)
-  })
-
-  resetInlineBoxStyles(bubbleEl)
-  isMorphing.value = false
 }
 
 export async function cancelInlineEdit(

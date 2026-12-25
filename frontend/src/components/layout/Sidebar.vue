@@ -17,6 +17,7 @@ import {
   User,
   Zap,
   Cpu,
+  Layers,
 } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/authStore'
 import { useChatStore } from '@/stores/chatStore'
@@ -148,8 +149,19 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- 新建对话按钮 -->
-    <div class="p-2.5 shrink-0">
+    <!-- 工作台切换入口（对话模式下展示 UI 工坊）与新建对话按钮 -->
+    <div class="p-2.5 space-y-2 shrink-0">
+      <button
+        type="button"
+        data-testid="workspace-switch-to-studio"
+        class="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl glass-panel text-xs font-medium text-sub hover:text-main hover:border-primary/45 transition-all"
+        :title="configStore.isSidebarCollapsed ? '切换到 UI 工坊' : undefined"
+        @click="configStore.setWorkspace('ui-studio')"
+      >
+        <Layers class="w-4 h-4 shrink-0 text-cyber-cyan" />
+        <span v-if="!configStore.isSidebarCollapsed">UI 工坊</span>
+      </button>
+
       <button
         type="button"
         class="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl cyber-btn-primary text-xs font-medium shadow-cyber-glow transition-all"
@@ -365,8 +377,11 @@ onUnmounted(() => {
           </span>
         </button>
 
-        <!-- 3. 演示角色快捷切换 (收拢在二级菜单中，不再霸占侧边栏) -->
-        <div class="p-2 rounded-xl bg-elevated/40 border border-subtle space-y-1.5">
+        <!-- 3. 演示角色快捷切换 (仅本地演示模式启用；公网 s2s_iam 模式严格隐藏) -->
+        <div
+          v-if="authStore.canUseDemoSwitch"
+          class="p-2 rounded-xl bg-elevated/40 border border-subtle space-y-1.5"
+        >
           <div class="text-[10px] font-semibold text-muted">快速切换体验角色:</div>
           <div class="grid grid-cols-4 gap-1">
             <button
@@ -397,7 +412,7 @@ onUnmounted(() => {
             "
           >
             <Settings class="w-4 h-4 text-muted" />
-            <span>全局设置 (System Prompt)</span>
+            <span>个性化设置</span>
           </button>
 
           <button

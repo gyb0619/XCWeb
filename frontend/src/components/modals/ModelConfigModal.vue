@@ -1,59 +1,94 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
   X,
   Cpu,
   Key,
-  Globe,
+  Check,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
+  CalendarClock,
   ShieldCheck,
   Star,
   RefreshCw,
   Eye,
   EyeOff,
   Sparkles,
-  HelpCircle,
   Save,
   Plus,
   Trash2,
   RotateCcw,
 } from 'lucide-vue-next'
 import { useConfigStore } from '@/stores/configStore'
-import type { AdminModelInfo, ImportEnvResponse } from '@/types/api'
+import { useAuthStore } from '@/stores/authStore'
+import { useBackdropClose } from '@/composables/useBackdropClose'
+import type {
+  AdminModelInfo,
+  EncryptedEnvKeyItem,
+  ImportEnvResponse,
+} from '@/types/api'
 
 const configStore = useConfigStore()
+const authStore = useAuthStore()
+
+const canImportEnv = computed<boolean>(
+  () => authStore.isAdmin || (authStore.isLoggedIn && configStore.allowUserEnvImport),
+)
 
 const isLoading = ref<boolean>(false)
 const showConsentConfirm = ref<boolean>(false)
+const actionError = ref<string | null>(null)
 const envFeedback = ref<{
   type: 'success' | 'info' | 'error'
   message: string
-  variables?: string[]
 } | null>(null)
 
-// 新增模型表单状态
 const isAddingModel = ref<boolean>(false)
-const newModel = ref({
-  id: '',
-  name: '',
-  provider: 'SiliconFlow',
-  baseUrl: '',
-  apiKey: '',
-  description: '',
-  supportsThinking: false,
-  enabled: true,
-  isDefault: false,
-  showKeyPlain: false,
-  isSubmitting: false,
-  error: null as string | null,
-})
-
-// 删除模型二次确认状态
+const isRestoring = ref<boolean>(false)
 const modelToDelete = ref<AdminModelInfo | null>(null)
 const isDeleting = ref<boolean>(false)
 
-// 编辑中的模型草稿缓存，key 为 modelId
+interface NewModelFormState {
+  id: string
+  name: string
+  provider: string
+  baseUrl: string
+  apiKey: string
+  description: string
+  supportsThinking: boolean
+  enabled: boolean
+  isDefault: boolean
+  selectAfterCreate: boolean
+  showKeyPlain: boolean
+  isSubmitting: boolean
+  isTesting: boolean
+  testResult: { ok: boolean; message: string } | null
+  error: string | null
+}
+
+function createEmptyNewModel(): NewModelFormState {
+  return {
+    id: '',
+    name: '',
+    provider: 'DeepSeek',
+    baseUrl: '',
+    apiKey: '',
+    description: '',
+    supportsThinking: false,
+    enabled: true,
+    isDefault: false,
+    selectAfterCreate: true,
+    showKeyPlain: false,
+    isSubmitting: false,
+    isTesting: false,
+    testResult: null,
+    error: null,
+  }
+}
+
+const newModel = ref<NewModelFormState>(createEmptyNewModel())
+
 interface EditFormState {
   name: string
   provider: string
@@ -63,38 +98,79 @@ interface EditFormState {
   supportsThinking: boolean
   enabled: boolean
   isDefault: boolean
+  clearApiKey: boolean
   showKeyPlain: boolean
   isSaving: boolean
+  isTesting: boolean
+  testResult: { ok: boolean; message: string } | null
   saveMessage: string | null
+  saveOk: boolean
 }
 
 const editDrafts = ref<Record<string, EditFormState>>({})
 
-function initDrafts(models: AdminModelInfo[]) {
+function toDraft(m: AdminModelInfo): EditFormState {
+  return {
+    name: m.name || m.upstreamModelId || m.id,
+    provider: m.provider || 'Custom',
+    baseUrl: m.baseUrl || '',
+    apiKey: m.apiKey || '',
+    description: m.description || '',
+    supportsThinking: Boolean(m.supportsThinking),
+    enabled: Boolean(m.enabled),
+    isDefault: Boolean(m.isDefault),
+    clearApiKey: false,
+    showKeyPlain: false,
+    isSaving: false,
+    isTesting: false,
+    testResult: null,
+    saveMessage: null,
+    saveOk: true,
+  }
+}
+
+function syncDrafts(models: AdminModelInfo[], overwriteId?: string) {
   for (const m of models) {
-    if (!editDrafts.value[m.id]) {
-      editDrafts.value[m.id] = {
-        name: m.name || m.id,
-        provider: m.provider || 'Custom',
-        baseUrl: m.baseUrl || '',
-        apiKey: m.apiKey || '',
-        description: m.description || '',
-        supportsThinking: Boolean(m.supportsThinking),
-        enabled: Boolean(m.enabled),
-        isDefault: Boolean(m.isDefault),
-        showKeyPlain: false,
-        isSaving: false,
-        saveMessage: null,
-      }
+    if (!editDrafts.value[m.id] || m.id === overwriteId) {
+      editDrafts.value[m.id] = toDraft(m)
     }
   }
 }
 
+function isLockedTrialModel(model: AdminModelInfo): boolean {
+  return model.id === 'deepseek-flash'
+}
+
+function formatUsageTokens(val?: number | null): string {
+  return val == null ? '0' : val.toLocaleString('zh-CN')
+}
+
+const usagePercent = computed<number>(() => {
+  const info = configStore.proxyUsageInfo
+  if (!info?.available || !info.dailyTokenLimit || info.dailyTokenLimit <= 0) return 0
+  return Math.min(100, Math.round(((info.dailyUsedTokens ?? 0) / info.dailyTokenLimit) * 100))
+})
+
+const PROVIDER_DEFAULT_MODELS: Record<string, { id: string; name: string }> = {
+  DeepSeek: { id: 'deepseek-chat', name: 'DeepSeek-V3' },
+  ZhipuAI: { id: 'glm-4-flash', name: 'GLM-4-Flash' },
+  SiliconFlow: { id: 'Qwen/Qwen2.5-7B-Instruct', name: 'Qwen2.5-7B-Instruct' },
+  OpenAI: { id: 'gpt-4o-mini', name: 'GPT-4o Mini' },
+}
+
 async function loadData() {
   isLoading.value = true
+  actionError.value = null
   try {
-    const list = await configStore.fetchManageableModels()
-    initDrafts(list)
+    await configStore.fetchModels()
+    const tasks: Array<Promise<unknown>> = [
+      configStore.fetchProxyUsage(),
+      configStore.fetchManageableModels().then((list) => syncDrafts(list)),
+    ]
+    if (canImportEnv.value) {
+      tasks.push(configStore.fetchCachedEnvKeys())
+    }
+    await Promise.all(tasks)
   } finally {
     isLoading.value = false
   }
@@ -104,48 +180,112 @@ onMounted(() => {
   void loadData()
 })
 
-// 触发读取系统环境变量确认弹窗
-function handleRequestImportEnv() {
-  showConsentConfirm.value = true
+function handleUseModel(model: AdminModelInfo) {
+  if (!model.enabled) return
+  configStore.selectModel(model.id)
 }
 
-// 用户明确确认授权读取环境变量
+function applyEncryptedEnvToNewModel(item: EncryptedEnvKeyItem) {
+  newModel.value.apiKey = item.encryptedToken
+  if (item.baseUrl) {
+    newModel.value.baseUrl = item.baseUrl
+  }
+  if (item.provider) {
+    newModel.value.provider = item.provider
+  }
+  const preset = PROVIDER_DEFAULT_MODELS[item.provider]
+  if (preset) {
+    if (!newModel.value.id.trim()) newModel.value.id = preset.id
+    if (!newModel.value.name.trim()) newModel.value.name = preset.name
+  }
+}
+
+function applyEncryptedEnvToDraft(modelId: string, item: EncryptedEnvKeyItem) {
+  const draft = editDrafts.value[modelId]
+  if (!draft) return
+  draft.apiKey = item.encryptedToken
+  draft.clearApiKey = false
+  if (!draft.baseUrl.trim() && item.baseUrl) {
+    draft.baseUrl = item.baseUrl
+  }
+  draft.saveOk = true
+  draft.saveMessage = `已填入 ${item.varName}，点击保存生效`
+}
+
 async function handleConfirmImportEnv() {
   showConsentConfirm.value = false
   isLoading.value = true
   envFeedback.value = null
-
   try {
     const res: ImportEnvResponse = await configStore.importEnvConfig(true)
     if (res.success) {
+      const count = (res.encryptedEnvKeys || configStore.encryptedEnvKeys || []).length
       envFeedback.value = {
-        type: res.detectedVariables.length > 0 ? 'success' : 'info',
-        message: res.message,
-        variables: res.detectedVariables,
+        type: count > 0 ? 'success' : 'info',
+        message: count > 0 ? `已读取 ${count} 个环境变量` : '未检测到可用的 *_API_KEY 变量',
       }
-      initDrafts(configStore.allManageableModels)
+      syncDrafts(configStore.allManageableModels)
     } else {
       envFeedback.value = {
         type: 'error',
-        message: res.message || '读取系统环境变量失败',
+        message: res.message || '读取失败',
       }
     }
   } catch (err: unknown) {
-    const error = err as Error
     envFeedback.value = {
       type: 'error',
-      message: error.message || '授权读取环境变量时出现异常',
+      message: (err as Error)?.message || '读取环境变量异常',
     }
   } finally {
     isLoading.value = false
   }
 }
 
-// 新增模型
+async function handleTestNewModel() {
+  newModel.value.isTesting = true
+  newModel.value.testResult = null
+  try {
+    const res = await configStore.testModelConnectivity({
+      baseUrl: newModel.value.baseUrl.trim(),
+      apiKey: newModel.value.apiKey.trim(),
+    })
+    newModel.value.testResult = { ok: res.ok, message: res.message }
+  } catch (err: unknown) {
+    newModel.value.testResult = {
+      ok: false,
+      message: (err as Error)?.message || '连通性测试失败',
+    }
+  } finally {
+    newModel.value.isTesting = false
+  }
+}
+
+async function handleTestModel(model: AdminModelInfo) {
+  const draft = editDrafts.value[model.id]
+  if (!draft) return
+  draft.isTesting = true
+  draft.testResult = null
+  try {
+    const res = await configStore.testModelConnectivity({
+      modelId: model.id,
+      baseUrl: draft.baseUrl.trim(),
+      apiKey: draft.clearApiKey ? '' : draft.apiKey.trim(),
+    })
+    draft.testResult = { ok: res.ok, message: res.message }
+  } catch (err: unknown) {
+    draft.testResult = {
+      ok: false,
+      message: (err as Error)?.message || '连通性测试失败',
+    }
+  } finally {
+    draft.isTesting = false
+  }
+}
+
 async function handleCreateModel() {
   const targetId = newModel.value.id.trim()
   if (!targetId) {
-    newModel.value.error = '模型标识 (ID) 不能为空'
+    newModel.value.error = '请填写模型 ID'
     return
   }
 
@@ -153,98 +293,63 @@ async function handleCreateModel() {
   newModel.value.error = null
 
   try {
-    const payload = {
-      id: targetId,
-      name: newModel.value.name.trim() || targetId,
-      provider: newModel.value.provider.trim() || 'Custom',
-      baseUrl: newModel.value.baseUrl.trim(),
-      apiKey: newModel.value.apiKey.trim(),
-      description: newModel.value.description.trim(),
-      supportsThinking: newModel.value.supportsThinking,
-      enabled: newModel.value.enabled,
-      isDefault: newModel.value.isDefault,
-    }
-
-    const added = await configStore.addModel(payload)
+    const added = await configStore.addModel(
+      {
+        id: targetId,
+        name: newModel.value.name.trim() || targetId,
+        provider: newModel.value.provider.trim() || 'Custom',
+        baseUrl: newModel.value.baseUrl.trim(),
+        apiKey: newModel.value.apiKey.trim(),
+        description: newModel.value.description.trim(),
+        supportsThinking: newModel.value.supportsThinking,
+        enabled: newModel.value.enabled,
+        isDefault: newModel.value.isDefault,
+      },
+      { selectAfterCreate: newModel.value.selectAfterCreate },
+    )
     if (added) {
-      editDrafts.value[added.id] = {
-        name: added.name || added.id,
-        provider: added.provider || 'Custom',
-        baseUrl: added.baseUrl || '',
-        apiKey: added.apiKey || '',
-        description: added.description || '',
-        supportsThinking: Boolean(added.supportsThinking),
-        enabled: Boolean(added.enabled),
-        isDefault: Boolean(added.isDefault),
-        showKeyPlain: false,
-        isSaving: false,
-        saveMessage: null,
-      }
+      editDrafts.value[added.id] = toDraft(added)
     }
-
     isAddingModel.value = false
-    newModel.value = {
-      id: '',
-      name: '',
-      provider: 'SiliconFlow',
-      baseUrl: '',
-      apiKey: '',
-      description: '',
-      supportsThinking: false,
-      enabled: true,
-      isDefault: false,
-      showKeyPlain: false,
-      isSubmitting: false,
-      error: null,
-    }
+    newModel.value = createEmptyNewModel()
   } catch (err: unknown) {
-    const error = err as Error
-    newModel.value.error = error.message || '新增模型失败'
+    newModel.value.error = (err as Error)?.message || '添加失败'
   } finally {
     newModel.value.isSubmitting = false
   }
 }
 
-// 触发删除确认
-function requestDeleteModel(model: AdminModelInfo) {
-  modelToDelete.value = model
-}
-
-// 确认删除模型
 async function handleConfirmDelete() {
   if (!modelToDelete.value) return
   isDeleting.value = true
+  actionError.value = null
   const id = modelToDelete.value.id
-
   try {
     await configStore.deleteModel(id)
     delete editDrafts.value[id]
     modelToDelete.value = null
   } catch (err: unknown) {
-    const error = err as Error
-    alert(`删除模型失败: ${error.message || '网络异常'}`)
+    actionError.value = `删除失败：${(err as Error)?.message || '网络异常'}`
+    modelToDelete.value = null
   } finally {
     isDeleting.value = false
   }
 }
 
-// 恢复系统预置模型
-const isRestoring = ref<boolean>(false)
 async function handleRestorePresets() {
-  if (!confirm('确定要恢复所有系统内置默认预置模型吗？已自定义的同名模型配置将被重置为可用状态。')) return
+  if (!confirm('确认恢复内置预设模型？同名配置将被重置为启用状态。')) return
   isRestoring.value = true
+  actionError.value = null
   try {
     await configStore.restorePresetModels()
     await loadData()
   } catch (err: unknown) {
-    const error = err as Error
-    alert(`恢复预设模型失败: ${error.message || '网络异常'}`)
+    actionError.value = `恢复失败：${(err as Error)?.message || '网络异常'}`
   } finally {
     isRestoring.value = false
   }
 }
 
-// 保存单个模型的自定义配置
 async function handleSaveModel(model: AdminModelInfo) {
   const draft = editDrafts.value[model.id]
   if (!draft) return
@@ -253,33 +358,54 @@ async function handleSaveModel(model: AdminModelInfo) {
   draft.saveMessage = null
 
   try {
-    const payload = {
+    const updated = await configStore.updateModelConfig({
       id: model.id,
       modelId: model.id,
       name: draft.name,
       provider: draft.provider,
       baseUrl: draft.baseUrl,
-      apiKey: draft.apiKey,
+      apiKey: draft.clearApiKey ? '' : draft.apiKey,
+      clearApiKey: draft.clearApiKey,
       description: draft.description,
       supportsThinking: draft.supportsThinking,
       enabled: draft.enabled,
       isDefault: draft.isDefault,
+    })
+    // 用后端返回状态覆盖草稿，避免保存 ENC_ENV: 令牌后仍残留在输入框内
+    if (updated) {
+      editDrafts.value[model.id] = toDraft(updated)
+    } else {
+      syncDrafts(configStore.allManageableModels, model.id)
     }
-
-    await configStore.updateModelConfig(payload)
-    draft.saveMessage = '保存成功！'
-    setTimeout(() => {
-      if (draft) draft.saveMessage = null
-    }, 2500)
+    const fresh = editDrafts.value[model.id]
+    if (fresh) {
+      fresh.saveOk = true
+      fresh.saveMessage = '已保存'
+      window.setTimeout(() => {
+        if (editDrafts.value[model.id]?.saveMessage === '已保存') {
+          editDrafts.value[model.id].saveMessage = null
+        }
+      }, 2200)
+    }
   } catch (err: unknown) {
-    const error = err as Error
-    draft.saveMessage = `保存失败: ${error.message || '网络异常'}`
+    draft.saveOk = false
+    draft.saveMessage = (err as Error)?.message || '保存失败'
   } finally {
-    draft.isSaving = false
+    if (editDrafts.value[model.id]) {
+      editDrafts.value[model.id].isSaving = false
+    }
   }
 }
 
-// 快速切换启用/停用
+function handleMarkClearKey(modelId: string) {
+  const draft = editDrafts.value[modelId]
+  if (!draft) return
+  draft.apiKey = ''
+  draft.clearApiKey = true
+  draft.saveOk = true
+  draft.saveMessage = '保存后将清空已存 Key'
+}
+
 async function handleToggleEnabled(model: AdminModelInfo) {
   const draft = editDrafts.value[model.id]
   if (!draft) return
@@ -287,181 +413,215 @@ async function handleToggleEnabled(model: AdminModelInfo) {
   await handleSaveModel(model)
 }
 
-// 快速设为默认模型
 async function handleSetDefault(model: AdminModelInfo) {
   const draft = editDrafts.value[model.id]
   if (!draft) return
   draft.isDefault = true
   draft.enabled = true
   for (const [key, d] of Object.entries(editDrafts.value)) {
-    if (key !== model.id) {
-      d.isDefault = false
-    }
+    if (key !== model.id) d.isDefault = false
   }
   await handleSaveModel(model)
 }
+
+const { onBackdropMouseDown, onBackdropClick } = useBackdropClose(() => {
+  configStore.showModelConfigModal = false
+})
 </script>
 
 <template>
   <div
     class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md animate-fade-in"
-    @click.self="configStore.showModelConfigModal = false"
+    @mousedown="onBackdropMouseDown"
+    @click="onBackdropClick"
   >
     <div
       class="relative w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl glass-modal border border-subtle shadow-2xl overflow-hidden bg-card/95"
     >
-      <!-- 弹窗顶栏 -->
+      <!-- 顶栏 -->
       <div
         class="flex items-center justify-between px-6 py-4 border-b border-subtle bg-elevated/40 shrink-0"
       >
         <div class="flex items-center gap-3">
           <div
-            class="w-10 h-10 rounded-xl bg-primary/20 border border-primary/40 flex items-center justify-center shadow-cyber-glow"
+            class="w-9 h-9 rounded-xl bg-primary/20 border border-primary/40 flex items-center justify-center shadow-cyber-glow"
           >
-            <Cpu class="w-5 h-5 text-primary-light" />
+            <Cpu class="w-4 h-4 text-primary-light" />
           </div>
-          <div>
-            <h2 class="text-base font-bold text-main flex items-center gap-2">
-              <span>AI 模型配置与管理</span>
-              <span
-                class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyber-cyan/15 text-cyber-cyan border border-cyber-cyan/30"
-              >
-                支持新增/删除/修改
-              </span>
-            </h2>
-            <p class="text-xs text-muted">
-              自由新增模型、删除模型、配置 API Key 与接口端点，或经授权自动读取本地系统环境变量
-            </p>
-          </div>
+          <h2 class="text-base font-bold text-main">AI 模型管理</h2>
         </div>
 
         <button
           type="button"
           class="p-2 rounded-xl glass-panel text-muted hover:text-main hover:bg-elevated transition-colors"
+          aria-label="关闭模型管理"
           @click="configStore.showModelConfigModal = false"
         >
-          <X class="w-5 h-5" />
+          <X class="w-4 h-4" />
         </button>
       </div>
 
-      <!-- 弹窗主体内容滚动区 -->
-      <div class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
-        <!-- 环境变量一键读取授权卡片 -->
+      <!-- 主体滚动区 -->
+      <div class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <!-- 非管理员权限提示（仅出现一次，不再在底部重复） -->
         <div
-          class="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-primary/10 via-cyber-cyan/10 to-indigo-500/10 border border-primary/30 relative overflow-hidden space-y-3"
+          v-if="!authStore.isAdmin"
+          class="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2"
+        >
+          <AlertCircle class="w-4 h-4 shrink-0 text-amber-400" />
+          <span v-if="authStore.isGuest">游客只读；登录后可新增和管理私有模型。</span>
+          <span v-else-if="canImportEnv">可管理私有模型并读取系统环境变量；公共模型仅管理员可修改。</span>
+          <span v-else>可管理私有模型；公共模型与服务器环境变量仅管理员可用。</span>
+        </div>
+
+        <!-- 全局操作错误反馈 -->
+        <div
+          v-if="actionError"
+          class="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/35 text-xs text-red-400 flex items-center justify-between gap-2"
+        >
+          <span>{{ actionError }}</span>
+          <button type="button" class="opacity-80 hover:opacity-100" @click="actionError = null">
+            <X class="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <!-- 系统环境变量卡片 -->
+        <div
+          v-if="canImportEnv"
+          class="p-4 rounded-2xl bg-gradient-to-r from-primary/10 via-cyber-cyan/10 to-indigo-500/10 border border-primary/30 space-y-3"
         >
           <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-            <div class="space-y-1">
+            <div class="space-y-0.5">
               <div class="flex items-center gap-2 text-sm font-semibold text-main">
                 <Sparkles class="w-4 h-4 text-cyber-cyan" />
-                <span>从系统环境变量读取 AI 配置</span>
-                <span
-                  class="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium"
-                >
-                  需明确授权
-                </span>
+                <span>系统环境变量</span>
               </div>
-              <p class="text-xs text-muted leading-relaxed">
-                自动探测本地系统变量（如
-                <code class="font-mono text-cyber-cyan">SILICONFLOW_API_KEY</code>、
-                <code class="font-mono text-cyber-cyan">ZHIPU_API_KEY</code>、
-                <code class="font-mono text-cyber-cyan">GROQ_API_KEY</code>、
-                <code class="font-mono text-cyber-cyan">OPENAI_API_KEY</code>、
-                <code class="font-mono text-cyber-cyan">DEEPSEEK_API_KEY</code>
-                等）并注入对应模型，省去手工复制粘贴。
+              <p class="text-xs text-muted">
+                读取宿主机 <code class="font-mono text-cyber-cyan">*_API_KEY</code> 变量，AES-GCM 加密暂存后可直接填入模型。
               </p>
             </div>
 
             <button
               type="button"
-              class="cyber-btn-primary px-4 py-2 rounded-xl text-xs font-semibold shrink-0 flex items-center gap-1.5 shadow-cyber-glow"
+              class="cyber-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0 flex items-center gap-1.5 shadow-cyber-glow"
               :disabled="configStore.isImportingEnv || isLoading"
-              @click="handleRequestImportEnv"
+              @click="showConsentConfirm = true"
             >
               <RefreshCw
                 class="w-3.5 h-3.5"
                 :class="configStore.isImportingEnv ? 'animate-spin' : ''"
               />
-              <span>授权并读取系统变量</span>
+              <span>{{ configStore.encryptedEnvKeys.length > 0 ? '重新读取' : '读取环境变量' }}</span>
             </button>
           </div>
 
-          <!-- 授权确认警示浮层/提示 -->
           <div
             v-if="showConsentConfirm"
-            class="p-3.5 rounded-xl bg-card border border-amber-500/40 shadow-xl space-y-2.5 animate-slide-up"
+            class="p-3 rounded-xl bg-card border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
           >
-            <div class="flex items-start gap-2 text-amber-400 text-xs">
-              <ShieldCheck class="w-4 h-4 shrink-0 mt-0.5" />
-              <div class="space-y-1">
-                <p class="font-semibold">【安全授权确认】请确认是否允许读取系统环境变量？</p>
-                <p class="text-muted leading-relaxed">
-                  系统将读取本地宿主机的系统环境变量中的大模型 API 密钥与端点配置，并保存至后端 SQLite 数据库供本应用调用。系统绝不会向未知的第三方服务器泄露您的密钥。
-                </p>
-              </div>
+            <div class="flex items-center gap-2 text-amber-300">
+              <ShieldCheck class="w-4 h-4 shrink-0" />
+              <span>确认授权读取当前宿主机的 AI API 密钥环境变量？</span>
             </div>
-            <div class="flex items-center justify-end gap-2 pt-1">
+            <div class="flex items-center gap-2 shrink-0 justify-end">
               <button
                 type="button"
-                class="px-3 py-1.5 rounded-lg border border-subtle text-xs text-sub hover:text-main hover:bg-elevated transition-colors"
+                class="px-3 py-1 rounded-lg border border-subtle text-sub hover:text-main hover:bg-elevated"
                 @click="showConsentConfirm = false"
               >
                 取消
               </button>
               <button
                 type="button"
-                class="cyber-btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-cyber-glow"
+                class="cyber-btn-primary px-3 py-1 rounded-lg font-semibold"
                 @click="handleConfirmImportEnv"
               >
-                确认授权并立即读取
+                确认读取
               </button>
             </div>
           </div>
 
-          <!-- 环境变量导入结果反馈 -->
           <div
             v-if="envFeedback"
-            class="p-3 rounded-xl border text-xs flex items-start gap-2 animate-fade-in"
+            class="px-3 py-2 rounded-xl border text-xs flex items-center gap-2"
             :class="
               envFeedback.type === 'success'
-                ? 'bg-cyber-cyan/15 border-cyber-cyan/40 text-cyber-cyan'
+                ? 'bg-cyber-cyan/10 border-cyber-cyan/35 text-cyber-cyan'
                 : envFeedback.type === 'error'
-                  ? 'bg-red-500/15 border-red-500/40 text-red-400'
+                  ? 'bg-red-500/10 border-red-500/35 text-red-400'
                   : 'bg-elevated border-subtle text-sub'
             "
           >
-            <CheckCircle2
-              v-if="envFeedback.type === 'success'"
-              class="w-4 h-4 shrink-0 mt-0.5"
-            />
-            <AlertCircle v-else class="w-4 h-4 shrink-0 mt-0.5" />
-            <div class="space-y-1">
-              <p class="font-medium">{{ envFeedback.message }}</p>
-              <div
-                v-if="envFeedback.variables && envFeedback.variables.length > 0"
-                class="flex flex-wrap gap-1.5 pt-1"
-              >
-                <span
-                  v-for="v in envFeedback.variables"
-                  :key="v"
-                  class="px-2 py-0.5 rounded font-mono text-[10px] bg-cyber-cyan/20 border border-cyber-cyan/40 text-cyber-cyan"
-                >
-                  ✓ {{ v }}
-                </span>
-              </div>
+            <CheckCircle2 v-if="envFeedback.type === 'success'" class="w-3.5 h-3.5 shrink-0" />
+            <AlertCircle v-else class="w-3.5 h-3.5 shrink-0" />
+            <span>{{ envFeedback.message }}</span>
+          </div>
+
+          <!-- 常驻展示已缓存的加密环境变量芯片（重开弹窗可见） -->
+          <div
+            v-if="configStore.encryptedEnvKeys.length > 0"
+            class="flex flex-wrap gap-2"
+          >
+            <div
+              v-for="item in configStore.encryptedEnvKeys"
+              :key="item.varName"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/45 border border-emerald-500/30 text-[11px] font-mono"
+            >
+              <Key class="w-3 h-3 text-emerald-400" />
+              <span class="text-main font-semibold">{{ item.varName }}</span>
+              <span class="text-emerald-400">{{ item.maskedKey }}</span>
             </div>
           </div>
         </div>
 
-        <!-- 新增模型卡片展开区域 -->
+        <!-- 模型列表工具栏 -->
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-main flex items-center gap-2">
+            <span>模型列表</span>
+            <span class="text-xs font-mono text-muted">
+              ({{ configStore.allManageableModels.length }})
+            </span>
+          </h3>
+          <div class="flex items-center gap-2">
+            <button
+              v-if="authStore.isAdmin"
+              type="button"
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border border-cyber-cyan/30 bg-cyber-cyan/10 hover:bg-cyber-cyan/20 text-cyber-cyan transition-colors"
+              :disabled="isRestoring"
+              @click="handleRestorePresets"
+            >
+              <RotateCcw class="w-3.5 h-3.5" :class="isRestoring ? 'animate-spin' : ''" />
+              <span>恢复预设</span>
+            </button>
+            <button
+              v-if="authStore.isLoggedIn"
+              type="button"
+              class="cyber-btn-primary px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-cyber-glow"
+              @click="isAddingModel = !isAddingModel"
+            >
+              <Plus class="w-3.5 h-3.5" />
+              <span>新增模型</span>
+            </button>
+            <button
+              type="button"
+              class="text-xs text-sub hover:text-main flex items-center gap-1 px-2.5 py-1.5 rounded-xl glass-panel"
+              @click="loadData"
+            >
+              <RefreshCw class="w-3 h-3" :class="isLoading ? 'animate-spin' : ''" />
+              <span>刷新</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 新增模型表单 -->
         <div
-          v-if="isAddingModel"
+          v-if="isAddingModel && authStore.isLoggedIn"
           class="p-4 sm:p-5 rounded-2xl bg-card border border-primary/50 shadow-2xl space-y-4 animate-slide-up"
         >
           <div class="flex items-center justify-between pb-2 border-b border-subtle">
             <h4 class="text-xs font-bold text-main flex items-center gap-1.5">
               <Plus class="w-4 h-4 text-primary-light" />
-              <span>新增模型配置</span>
+              <span>新增模型</span>
             </h4>
             <button
               type="button"
@@ -474,55 +634,55 @@ async function handleSetDefault(model: AdminModelInfo) {
 
           <div
             v-if="newModel.error"
-            class="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-400 text-xs"
+            class="px-3 py-2 rounded-xl bg-red-500/15 border border-red-500/40 text-red-400 text-xs"
           >
             {{ newModel.error }}
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div class="space-y-1">
-              <label class="text-sub font-medium">模型标识 (Model ID / 模型代号) *</label>
+              <label class="text-sub font-medium">模型 ID *</label>
               <input
                 v-model="newModel.id"
                 type="text"
-                placeholder="例如：gpt-4o 或 deepseek-chat"
+                placeholder="deepseek-chat"
                 class="w-full px-3 py-2 rounded-xl bg-elevated border border-subtle text-main focus:border-primary/60 focus:outline-none font-mono text-xs"
               />
             </div>
             <div class="space-y-1">
-              <label class="text-sub font-medium">显示名称 (Name)</label>
+              <label class="text-sub font-medium">显示名称</label>
               <input
                 v-model="newModel.name"
                 type="text"
-                placeholder="例如：GPT-4o 旗舰模型"
+                placeholder="DeepSeek-V3"
                 class="w-full px-3 py-2 rounded-xl bg-elevated border border-subtle text-main focus:border-primary/60 focus:outline-none"
               />
             </div>
             <div class="space-y-1">
-              <label class="text-sub font-medium">服务商 (Provider)</label>
+              <label class="text-sub font-medium">服务商</label>
               <input
                 v-model="newModel.provider"
                 type="text"
-                placeholder="OpenAI, SiliconFlow, DeepSeek, ZhipuAI, Groq, Custom..."
+                placeholder="DeepSeek / ZhipuAI / SiliconFlow"
                 class="w-full px-3 py-2 rounded-xl bg-elevated border border-subtle text-main focus:border-primary/60 focus:outline-none"
               />
             </div>
             <div class="space-y-1">
-              <label class="text-sub font-medium">接口地址 (Base URL)</label>
+              <label class="text-sub font-medium">Base URL</label>
               <input
                 v-model="newModel.baseUrl"
                 type="text"
-                placeholder="https://api.openai.com/v1"
+                placeholder="https://api.deepseek.com/v1"
                 class="w-full px-3 py-2 rounded-xl bg-elevated border border-subtle text-main focus:border-primary/60 focus:outline-none font-mono text-xs"
               />
             </div>
             <div class="space-y-1 sm:col-span-2">
-              <label class="text-sub font-medium">API 密钥 (API Key)</label>
+              <label class="text-sub font-medium">API Key</label>
               <div class="relative flex items-center">
                 <input
                   v-model="newModel.apiKey"
                   :type="newModel.showKeyPlain ? 'text' : 'password'"
-                  placeholder="请输入 sk- 开头的 API Key (可选)"
+                  placeholder="sk-..."
                   class="w-full pl-3 pr-10 py-2 rounded-xl bg-elevated border border-subtle text-main focus:border-primary/60 focus:outline-none font-mono text-xs"
                 />
                 <button
@@ -534,36 +694,78 @@ async function handleSetDefault(model: AdminModelInfo) {
                   <Eye v-else class="w-4 h-4" />
                 </button>
               </div>
+              <div
+                v-if="configStore.encryptedEnvKeys.length > 0"
+                class="flex flex-wrap items-center gap-1.5 pt-1"
+              >
+                <button
+                  v-for="envItem in configStore.encryptedEnvKeys"
+                  :key="envItem.varName"
+                  type="button"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-colors"
+                  @click="applyEncryptedEnvToNewModel(envItem)"
+                >
+                  <Key class="w-2.5 h-2.5" />
+                  <span>{{ envItem.varName }} · {{ envItem.maskedKey }}</span>
+                </button>
+              </div>
             </div>
             <div class="space-y-1 sm:col-span-2">
-              <label class="text-sub font-medium">模型描述 (Description)</label>
+              <label class="text-sub font-medium">描述</label>
               <input
                 v-model="newModel.description"
                 type="text"
-                placeholder="请输入模型简要说明..."
+                placeholder="可选"
                 class="w-full px-3 py-2 rounded-xl bg-elevated border border-subtle text-main focus:border-primary/60 focus:outline-none"
               />
             </div>
-            <div class="sm:col-span-2 flex items-center justify-between pt-1">
-              <div class="flex items-center gap-4">
+            <div class="sm:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <div class="flex flex-wrap items-center gap-4">
                 <label class="flex items-center gap-2 cursor-pointer select-none">
                   <input
                     v-model="newModel.supportsThinking"
                     type="checkbox"
                     class="rounded bg-elevated border-subtle text-primary focus:ring-primary w-4 h-4"
                   />
-                  <span>支持深度思考思维链</span>
+                  <span>支持深度思考</span>
                 </label>
                 <label class="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    v-model="newModel.selectAfterCreate"
+                    type="checkbox"
+                    class="rounded bg-elevated border-subtle text-primary focus:ring-primary w-4 h-4"
+                  />
+                  <span>添加后立即使用</span>
+                </label>
+                <label
+                  v-if="authStore.isAdmin"
+                  class="flex items-center gap-2 cursor-pointer select-none"
+                >
                   <input
                     v-model="newModel.isDefault"
                     type="checkbox"
                     class="rounded bg-elevated border-subtle text-primary focus:ring-primary w-4 h-4"
                   />
-                  <span>设为默认模型</span>
+                  <span>设为全局默认</span>
                 </label>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-2 flex-wrap justify-end">
+                <span
+                  v-if="newModel.testResult"
+                  class="text-[11px]"
+                  :class="newModel.testResult.ok ? 'text-emerald-400' : 'text-red-400'"
+                >
+                  {{ newModel.testResult.message }}
+                </span>
+                <button
+                  type="button"
+                  class="px-3 py-1.5 rounded-xl border border-cyber-cyan/35 bg-cyber-cyan/10 hover:bg-cyber-cyan/20 text-cyber-cyan font-medium flex items-center gap-1"
+                  :disabled="newModel.isTesting"
+                  @click="handleTestNewModel"
+                >
+                  <RefreshCw v-if="newModel.isTesting" class="w-3 h-3 animate-spin" />
+                  <span>测试连通性</span>
+                </button>
                 <button
                   type="button"
                   class="px-3 py-1.5 rounded-xl border border-subtle hover:bg-elevated text-sub hover:text-main"
@@ -578,285 +780,363 @@ async function handleSetDefault(model: AdminModelInfo) {
                   @click="handleCreateModel"
                 >
                   <RefreshCw v-if="newModel.isSubmitting" class="w-3.5 h-3.5 animate-spin" />
-                  <span>确认添加</span>
+                  <span>添加</span>
                 </button>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- 删除二次确认弹窗 -->
+        <!-- 删除确认 -->
         <div
           v-if="modelToDelete"
-          class="p-4 rounded-2xl bg-card border border-red-500/50 shadow-2xl space-y-3 animate-slide-up"
+          class="p-4 rounded-2xl bg-card border border-red-500/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
         >
-          <div class="flex items-start gap-2.5 text-red-400">
-            <Trash2 class="w-5 h-5 shrink-0 mt-0.5" />
-            <div class="space-y-1 text-xs">
-              <p class="font-bold text-sm">确认删除模型「{{ modelToDelete.name }}」？</p>
-              <p class="text-muted leading-relaxed">
-                模型标识：<code class="font-mono text-main">{{ modelToDelete.id }}</code>。删除后将从模型列表与对话选择器中完全移除。如需重新使用可在稍后重新添加。
-              </p>
-            </div>
+          <div class="flex items-center gap-2 text-red-400">
+            <Trash2 class="w-4 h-4 shrink-0" />
+            <span>
+              确认删除「<strong class="text-main">{{ modelToDelete.name }}</strong>」
+              (<code class="font-mono">{{ modelToDelete.upstreamModelId || modelToDelete.id }}</code>)？
+            </span>
           </div>
-          <div class="flex items-center justify-end gap-2 pt-1">
+          <div class="flex items-center gap-2 shrink-0 justify-end">
             <button
               type="button"
-              class="px-3 py-1.5 rounded-lg border border-subtle text-xs text-sub hover:text-main hover:bg-elevated transition-colors"
+              class="px-3 py-1.5 rounded-lg border border-subtle text-sub hover:text-main hover:bg-elevated"
               @click="modelToDelete = null"
             >
               取消
             </button>
             <button
               type="button"
-              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-500 text-white transition-colors shadow-lg"
+              class="px-3.5 py-1.5 rounded-lg font-semibold bg-red-600 hover:bg-red-500 text-white"
               :disabled="isDeleting"
               @click="handleConfirmDelete"
             >
-              {{ isDeleting ? '正在删除...' : '确认删除' }}
+              {{ isDeleting ? '删除中...' : '确认删除' }}
             </button>
           </div>
         </div>
 
-        <!-- 模型列表配置表格/卡片集 -->
-        <div class="space-y-4">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-bold text-main flex items-center gap-2">
-              <span>模型库列表</span>
-              <span class="text-xs font-mono text-muted">
-                ({{ configStore.allManageableModels.length }} 个模型)
-              </span>
-            </h3>
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                class="px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border border-cyber-cyan/30 bg-cyber-cyan/10 hover:bg-cyber-cyan/20 text-cyber-cyan transition-colors"
-                title="恢复系统内置的所有预设主力模型"
-                :disabled="isRestoring"
-                @click="handleRestorePresets"
-              >
-                <RotateCcw class="w-3.5 h-3.5" :class="isRestoring ? 'animate-spin' : ''" />
-                <span>恢复预设模型</span>
-              </button>
-              <button
-                type="button"
-                class="cyber-btn-primary px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-cyber-glow"
-                @click="isAddingModel = !isAddingModel"
-              >
-                <Plus class="w-3.5 h-3.5" />
-                <span>新增模型</span>
-              </button>
-              <button
-                type="button"
-                class="text-xs text-sub hover:text-main flex items-center gap-1 px-2.5 py-1.5 rounded-xl glass-panel"
-                @click="loadData"
-              >
-                <RefreshCw class="w-3 h-3" :class="isLoading ? 'animate-spin' : ''" />
-                <span>刷新</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="space-y-4">
+        <!-- 模型卡片列表 -->
+        <div class="space-y-3.5">
+          <div
+            v-for="model in configStore.allManageableModels"
+            :key="model.id"
+            class="p-4 rounded-2xl glass-panel border transition-all space-y-3.5"
+            :class="
+              configStore.selectedModel === model.id
+                ? 'border-primary/60 bg-primary/5 ring-1 ring-primary/30'
+                : 'border-subtle hover:border-primary/35'
+            "
+          >
+            <!-- 卡片头部：名称、状态与切换操作 -->
             <div
-              v-for="model in configStore.allManageableModels"
-              :key="model.id"
-              class="p-4 sm:p-5 rounded-2xl glass-panel border border-subtle hover:border-primary/40 transition-all space-y-4"
-              :class="editDrafts[model.id]?.isDefault ? 'ring-1 ring-primary/40 bg-primary/5' : ''"
+              class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 pb-2.5 border-b border-subtle/60"
             >
-              <!-- 顶部模型基本信息与状态条 -->
-              <div
-                class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-subtle/60"
-              >
-                <div class="flex items-center gap-2.5 flex-wrap">
-                  <span class="font-bold text-sm text-main">
-                    {{ editDrafts[model.id]?.name || model.name }}
+              <div class="flex items-center gap-2 flex-wrap min-w-0">
+                <span class="font-bold text-sm text-main">
+                  {{ editDrafts[model.id]?.name || model.name }}
+                </span>
+                <span
+                  v-if="(model.upstreamModelId || model.id) !== (editDrafts[model.id]?.name || model.name)"
+                  class="font-mono text-[11px] px-2 py-0.5 rounded bg-elevated text-sub border border-subtle"
+                >
+                  {{ model.upstreamModelId || model.id }}
+                </span>
+                <span class="text-[10px] px-2 py-0.5 rounded bg-elevated text-muted font-mono">
+                  {{ editDrafts[model.id]?.provider || model.provider }}
+                </span>
+                <span
+                  v-if="model.isPrivate"
+                  class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
+                >
+                  私有
+                </span>
+                <span
+                  v-if="model.isMock"
+                  class="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                >
+                  Mock
+                </span>
+                <span
+                  v-else-if="!model.hasApiKey && !model.keyConfigured"
+                  class="text-[10px] px-2 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30"
+                >
+                  未配 Key
+                </span>
+                <span
+                  v-if="!model.enabled"
+                  class="text-[10px] px-2 py-0.5 rounded bg-elevated text-muted border border-subtle"
+                >
+                  已停用
+                </span>
+              </div>
+
+              <div class="flex items-center gap-2 shrink-0 flex-wrap">
+                <!-- 一键切换当前使用模型 -->
+                <button
+                  v-if="model.enabled"
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors"
+                  :class="
+                    configStore.selectedModel === model.id
+                      ? 'bg-primary/25 text-primary-light border border-primary/50 cursor-default'
+                      : 'cyber-btn-primary shadow-cyber-glow'
+                  "
+                  :disabled="configStore.selectedModel === model.id"
+                  @click="handleUseModel(model)"
+                >
+                  <Check v-if="configStore.selectedModel === model.id" class="w-3 h-3" />
+                  <span>{{ configStore.selectedModel === model.id ? '使用中' : '使用' }}</span>
+                </button>
+
+                <!-- 管理员设为全局默认 -->
+                <button
+                  v-if="authStore.isAdmin && !model.isPrivate"
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors"
+                  :class="
+                    editDrafts[model.id]?.isDefault
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'glass-panel text-muted hover:text-main'
+                  "
+                  @click="handleSetDefault(model)"
+                >
+                  <Star class="w-3 h-3" :class="editDrafts[model.id]?.isDefault ? 'fill-current' : ''" />
+                  <span>{{ editDrafts[model.id]?.isDefault ? '默认' : '设为默认' }}</span>
+                </button>
+
+                <!-- 启用/停用 -->
+                <button
+                  v-if="!isLockedTrialModel(model) && model.canManage"
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg text-xs font-medium transition-colors"
+                  :class="
+                    editDrafts[model.id]?.enabled
+                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
+                      : 'bg-elevated text-muted border border-subtle'
+                  "
+                  @click="handleToggleEnabled(model)"
+                >
+                  {{ editDrafts[model.id]?.enabled ? '已启用' : '启用' }}
+                </button>
+
+                <!-- 删除 -->
+                <button
+                  v-if="!isLockedTrialModel(model) && model.canManage"
+                  type="button"
+                  class="p-1.5 rounded-lg text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                  title="删除"
+                  @click="modelToDelete = model"
+                >
+                  <Trash2 class="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <!-- 锁定试用模型（deepseek-flash）：精简用量与单句适配提示 -->
+            <div v-if="isLockedTrialModel(model)" class="space-y-2.5 text-xs">
+              <div class="p-3 rounded-xl bg-card/65 border border-subtle space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium text-main flex items-center gap-1.5">
+                    <CalendarClock class="w-3.5 h-3.5 text-primary-light" />
+                    <span>今日用量</span>
                   </span>
-                  <span
-                    class="font-mono text-[11px] px-2 py-0.5 rounded bg-elevated text-sub border border-subtle"
+                  <button
+                    type="button"
+                    class="px-2 py-0.5 rounded-lg glass-panel text-[11px] text-sub hover:text-main flex items-center gap-1"
+                    :disabled="configStore.proxyUsageLoading"
+                    @click="configStore.fetchProxyUsage()"
                   >
-                    {{ model.id }}
-                  </span>
-                  <span
-                    v-if="model.isMock"
-                    class="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                  >
-                    本地 Mock
-                  </span>
-                  <span
-                    v-if="model.hasApiKey || model.keyConfigured"
-                    class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1"
-                  >
-                    <CheckCircle2 class="w-3 h-3" />
-                    已配置 Key
-                  </span>
-                  <span
-                    v-else-if="!model.isMock"
-                    class="text-[10px] px-2 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30"
-                  >
-                    未配置 Key
-                  </span>
+                    <RefreshCw
+                      class="w-3 h-3"
+                      :class="configStore.proxyUsageLoading ? 'animate-spin' : ''"
+                    />
+                    <span>刷新</span>
+                  </button>
                 </div>
 
-                <div class="flex items-center gap-2 shrink-0">
-                  <!-- 设为默认模型按钮 -->
-                  <button
-                    type="button"
-                    class="px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors"
-                    :class="
-                      editDrafts[model.id]?.isDefault
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'glass-panel text-muted hover:text-main'
-                    "
-                    @click="handleSetDefault(model)"
-                  >
-                    <Star class="w-3 h-3" :class="editDrafts[model.id]?.isDefault ? 'fill-current' : ''" />
-                    <span>{{ editDrafts[model.id]?.isDefault ? '默认模型' : '设为默认' }}</span>
-                  </button>
+                <div v-if="configStore.proxyUsageLoading" class="text-[11px] text-muted">
+                  查询中...
+                </div>
+                <template
+                  v-else-if="
+                    configStore.proxyUsageInfo?.available &&
+                    configStore.proxyUsageInfo.dailyTokenLimit &&
+                    configStore.proxyUsageInfo.dailyTokenLimit > 0
+                  "
+                >
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="text-sub font-mono">
+                      {{ formatUsageTokens(configStore.proxyUsageInfo.dailyUsedTokens) }} /
+                      {{ formatUsageTokens(configStore.proxyUsageInfo.dailyTokenLimit) }} Tokens
+                    </span>
+                    <span class="text-primary-light font-mono">
+                      余 {{ formatUsageTokens(configStore.proxyUsageInfo.remainingDailyTokens) }}
+                    </span>
+                  </div>
+                  <div class="w-full h-1.5 rounded-full bg-subtle/40 overflow-hidden">
+                    <div
+                      class="h-full rounded-full bg-primary transition-all duration-300"
+                      :style="{ width: usagePercent + '%' }"
+                    />
+                  </div>
+                </template>
+                <div v-else class="text-[11px] text-muted">
+                  网关托管 · 每日固定 Token 配额
+                </div>
+              </div>
 
-                  <!-- 启用 / 停用切换开关 -->
-                  <button
-                    type="button"
-                    class="px-2.5 py-1 rounded-lg text-xs font-medium transition-colors"
-                    :class="
-                      editDrafts[model.id]?.enabled
-                        ? 'bg-primary/20 text-primary-light border border-primary/40'
-                        : 'bg-elevated text-muted border border-subtle'
-                    "
-                    @click="handleToggleEnabled(model)"
-                  >
-                    {{ editDrafts[model.id]?.enabled ? '已启用' : '已停用' }}
-                  </button>
+              <div class="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex items-center gap-2">
+                <AlertTriangle class="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                <span>网关托管试用模型（仅限日用量，不支持修改/停用）；核心卡片与交互均基于此模型适配。</span>
+              </div>
+            </div>
 
-                  <!-- 删除模型按钮 -->
+            <!-- 只读公共模型（非管理员） -->
+            <div
+              v-else-if="!model.canManage"
+              class="text-xs text-muted flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>{{ model.description || '公共模型（仅管理员可修改）' }}</span>
+              <span class="text-[11px]">{{ model.supportsThinking ? '支持深度思考' : '标准输出' }}</span>
+            </div>
+
+            <!-- 可编辑模型表单 -->
+            <div v-else-if="editDrafts[model.id]" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div class="space-y-1">
+                <label class="text-sub font-medium">显示名称</label>
+                <input
+                  v-model="editDrafts[model.id].name"
+                  type="text"
+                  class="w-full px-3 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none"
+                />
+              </div>
+
+              <div class="space-y-1">
+                <label class="text-sub font-medium">服务商</label>
+                <input
+                  v-model="editDrafts[model.id].provider"
+                  type="text"
+                  class="w-full px-3 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none"
+                />
+              </div>
+
+              <div class="space-y-1 sm:col-span-2">
+                <label class="text-sub font-medium">Base URL</label>
+                <input
+                  v-model="editDrafts[model.id].baseUrl"
+                  type="text"
+                  placeholder="https://api.deepseek.com/v1"
+                  class="w-full px-3 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none font-mono text-xs"
+                />
+              </div>
+
+              <div class="space-y-1 sm:col-span-2">
+                <label class="text-sub font-medium flex items-center justify-between">
+                  <span>API Key</span>
+                  <button
+                    v-if="model.hasApiKey && !editDrafts[model.id].clearApiKey"
+                    type="button"
+                    class="text-[11px] text-red-400 hover:underline font-normal"
+                    @click="handleMarkClearKey(model.id)"
+                  >
+                    清空已存 Key
+                  </button>
+                  <span v-else-if="editDrafts[model.id].clearApiKey" class="text-[11px] text-amber-400 font-normal">
+                    保存后清空
+                  </span>
+                </label>
+                <div class="relative flex items-center">
+                  <input
+                    v-model="editDrafts[model.id].apiKey"
+                    :type="editDrafts[model.id].showKeyPlain ? 'text' : 'password'"
+                    :placeholder="model.hasApiKey && !editDrafts[model.id].clearApiKey ? '留空或保持掩码则不修改' : 'sk-...'"
+                    class="w-full pl-3 pr-10 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none font-mono text-xs"
+                    @input="editDrafts[model.id].clearApiKey = false"
+                  />
                   <button
                     type="button"
-                    class="p-1.5 rounded-lg text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                    title="删除此模型"
-                    @click="requestDeleteModel(model)"
+                    class="absolute right-2.5 p-1 text-muted hover:text-main transition-colors"
+                    @click="editDrafts[model.id].showKeyPlain = !editDrafts[model.id].showKeyPlain"
                   >
-                    <Trash2 class="w-4 h-4" />
+                    <EyeOff v-if="editDrafts[model.id].showKeyPlain" class="w-4 h-4" />
+                    <Eye v-else class="w-4 h-4" />
+                  </button>
+                </div>
+                <div
+                  v-if="configStore.encryptedEnvKeys.length > 0 && !model.isMock"
+                  class="flex flex-wrap items-center gap-1.5 pt-1"
+                >
+                  <button
+                    v-for="envItem in configStore.encryptedEnvKeys"
+                    :key="envItem.varName"
+                    type="button"
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-colors"
+                    @click="applyEncryptedEnvToDraft(model.id, envItem)"
+                  >
+                    <Key class="w-2.5 h-2.5" />
+                    <span>{{ envItem.varName }} · {{ envItem.maskedKey }}</span>
                   </button>
                 </div>
               </div>
 
-              <!-- 表单可编辑配置项 -->
-              <div v-if="editDrafts[model.id]" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
-                <!-- 模型显示名称 -->
-                <div class="space-y-1">
-                  <label class="text-sub font-medium flex items-center gap-1">
-                    <span>模型显示名称</span>
-                  </label>
+              <div class="space-y-1 sm:col-span-2">
+                <label class="text-sub font-medium">描述</label>
+                <input
+                  v-model="editDrafts[model.id].description"
+                  type="text"
+                  placeholder="可选"
+                  class="w-full px-3 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none"
+                />
+              </div>
+
+              <div class="sm:col-span-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-1">
+                <label class="flex items-center gap-2 cursor-pointer select-none">
                   <input
-                    v-model="editDrafts[model.id].name"
-                    type="text"
-                    placeholder="例如：DeepSeek-R1"
-                    class="w-full px-3 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none font-sans"
+                    v-model="editDrafts[model.id].supportsThinking"
+                    type="checkbox"
+                    class="rounded bg-card border-subtle text-primary focus:ring-primary w-4 h-4"
                   />
-                </div>
+                  <span class="text-xs text-main">支持深度思考</span>
+                </label>
 
-                <!-- 提供商 -->
-                <div class="space-y-1">
-                  <label class="text-sub font-medium flex items-center gap-1">
-                    <span>服务提供商 (Provider)</span>
-                  </label>
-                  <input
-                    v-model="editDrafts[model.id].provider"
-                    type="text"
-                    placeholder="SiliconFlow, ZhipuAI, Groq, OpenAI..."
-                    class="w-full px-3 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none font-sans"
-                  />
-                </div>
-
-                <!-- 自定义 Base URL 端点 -->
-                <div class="space-y-1 sm:col-span-2">
-                  <label class="text-sub font-medium flex items-center justify-between">
-                    <span class="flex items-center gap-1">
-                      <Globe class="w-3.5 h-3.5 text-muted" />
-                      <span>API 端点地址 (Base URL)</span>
-                    </span>
-                    <span class="text-[11px] text-muted font-normal">留空则使用默认官方接口</span>
-                  </label>
-                  <input
-                    v-model="editDrafts[model.id].baseUrl"
-                    type="text"
-                    placeholder="https://api.siliconflow.cn/v1 或 https://api.deepseek.com/v1"
-                    class="w-full px-3 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none font-mono text-xs"
-                  />
-                </div>
-
-                <!-- API Key 输入框 (支持掩码与明文切换) -->
-                <div class="space-y-1 sm:col-span-2">
-                  <label class="text-sub font-medium flex items-center justify-between">
-                    <span class="flex items-center gap-1">
-                      <Key class="w-3.5 h-3.5 text-muted" />
-                      <span>API 密钥 (API Key)</span>
-                    </span>
-                    <span class="text-[11px] text-muted font-normal">
-                      {{
-                        model.hasApiKey
-                          ? '已配置脱敏密钥；若需更换请输入新 Key 并保存'
-                          : '尚未配置 Key，调用将自动降级为内置 Cognitive Mock Core'
-                      }}
-                    </span>
-                  </label>
-                  <div class="relative flex items-center">
-                    <input
-                      v-model="editDrafts[model.id].apiKey"
-                      :type="editDrafts[model.id].showKeyPlain ? 'text' : 'password'"
-                      :placeholder="model.hasApiKey ? '保持当前已配置密钥（如需更换请在此输入新 Key）' : '请输入 sk- 开头的 API Key'"
-                      class="w-full pl-3 pr-10 py-2 rounded-xl bg-card border border-subtle text-main focus:border-primary/60 focus:outline-none font-mono text-xs"
-                    />
-                    <button
-                      type="button"
-                      class="absolute right-2.5 p-1 text-muted hover:text-main transition-colors"
-                      :title="editDrafts[model.id].showKeyPlain ? '隐藏密钥' : '显示明文'"
-                      @click="editDrafts[model.id].showKeyPlain = !editDrafts[model.id].showKeyPlain"
-                    >
-                      <EyeOff v-if="editDrafts[model.id].showKeyPlain" class="w-4 h-4" />
-                      <Eye v-else class="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <!-- 深度思考支持开关 & 简介 -->
-                <div class="sm:col-span-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-1">
-                  <label class="flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      v-model="editDrafts[model.id].supportsThinking"
-                      type="checkbox"
-                      class="rounded bg-card border-subtle text-primary focus:ring-primary w-4 h-4"
-                    />
-                    <span class="text-xs text-main">支持深度思考 (思维链 Reasoning Content 流式输出)</span>
-                  </label>
-
-                  <!-- 保存与反馈区域 -->
-                  <div class="flex items-center gap-2 self-end sm:self-auto">
-                    <span
-                      v-if="editDrafts[model.id].saveMessage"
-                      class="text-xs"
-                      :class="
-                        editDrafts[model.id].saveMessage?.includes('成功')
-                          ? 'text-emerald-400'
-                          : 'text-red-400'
-                      "
-                    >
-                      {{ editDrafts[model.id].saveMessage }}
-                    </span>
-                    <button
-                      type="button"
-                      class="cyber-btn-primary px-3.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 shadow-cyber-glow"
-                      :disabled="editDrafts[model.id].isSaving"
-                      @click="handleSaveModel(model)"
-                    >
-                      <RefreshCw
-                        v-if="editDrafts[model.id].isSaving"
-                        class="w-3.5 h-3.5 animate-spin"
-                      />
-                      <Save v-else class="w-3.5 h-3.5" />
-                      <span>保存此模型</span>
-                    </button>
-                  </div>
+                <div class="flex items-center gap-2 flex-wrap justify-end self-end sm:self-auto">
+                  <span
+                    v-if="editDrafts[model.id].testResult"
+                    class="text-[11px]"
+                    :class="editDrafts[model.id].testResult?.ok ? 'text-emerald-400' : 'text-red-400'"
+                  >
+                    {{ editDrafts[model.id].testResult?.message }}
+                  </span>
+                  <span
+                    v-if="editDrafts[model.id].saveMessage"
+                    class="text-xs"
+                    :class="editDrafts[model.id].saveOk ? 'text-emerald-400' : 'text-red-400'"
+                  >
+                    {{ editDrafts[model.id].saveMessage }}
+                  </span>
+                  <button
+                    v-if="!model.isMock"
+                    type="button"
+                    class="px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1 border border-cyber-cyan/35 bg-cyber-cyan/10 hover:bg-cyber-cyan/20 text-cyber-cyan"
+                    :disabled="editDrafts[model.id].isTesting"
+                    @click="handleTestModel(model)"
+                  >
+                    <RefreshCw v-if="editDrafts[model.id].isTesting" class="w-3 h-3 animate-spin" />
+                    <span>测试连通性</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="cyber-btn-primary px-3.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 shadow-cyber-glow"
+                    :disabled="editDrafts[model.id].isSaving"
+                    @click="handleSaveModel(model)"
+                  >
+                    <RefreshCw v-if="editDrafts[model.id].isSaving" class="w-3.5 h-3.5 animate-spin" />
+                    <Save v-else class="w-3.5 h-3.5" />
+                    <span>保存</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -864,14 +1144,11 @@ async function handleSetDefault(model: AdminModelInfo) {
         </div>
       </div>
 
-      <!-- 弹窗底部操作条 -->
+      <!-- 底部精简状态条 -->
       <div
-        class="flex items-center justify-between px-6 py-3.5 border-t border-subtle bg-elevated/40 text-xs text-muted shrink-0"
+        class="flex items-center justify-between px-6 py-3 border-t border-subtle bg-elevated/40 text-xs text-muted shrink-0"
       >
-        <span class="flex items-center gap-1.5">
-          <HelpCircle class="w-3.5 h-3.5 text-cyber-cyan" />
-          <span>修改即时生效，所有用户（普通用户/游客/管理员）均可自由配置与覆盖</span>
-        </span>
+        <span>当前使用：<strong class="text-main">{{ configStore.currentModelInfo.name }}</strong></span>
         <button
           type="button"
           class="px-4 py-1.5 rounded-xl glass-panel text-main hover:bg-elevated transition-colors font-medium"
