@@ -659,10 +659,14 @@ const activeLineCount = computed<number>(() => {
 
 <template>
   <aside
-    class="relative flex flex-col h-full border-b lg:border-b-0 lg:border-r border-subtle bg-card/85 backdrop-blur-xl shrink-0 min-h-0 select-none z-20"
+    class="flex flex-col h-full border-r border-subtle bg-card/90 backdrop-blur-xl shrink-0 min-h-0 select-none"
     :class="[
       props.isResizing ? 'transition-none' : 'transition-[width] duration-200',
-      props.collapsed ? 'w-16' : (isDesktopLayout && props.widthPx ? '' : 'w-full lg:w-72'),
+      props.collapsed
+        ? 'relative w-14 sm:w-16 z-20'
+        : isDesktopLayout
+          ? 'relative z-20'
+          : 'absolute inset-y-0 left-0 w-72 max-w-[85vw] z-40 shadow-2xl',
       isDragOver ? 'ring-1 ring-inset ring-primary/60' : '',
     ]"
     :style="sidebarInlineStyle"

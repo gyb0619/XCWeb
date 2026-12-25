@@ -247,7 +247,7 @@ onUnmounted(() => {
     <!-- 中间扩展槽：UI 工坊模式下直接承载画布工具栏，避免双层顶栏堆叠 -->
     <div
       v-if="studioMode"
-      class="flex-1 min-w-0 flex items-center justify-center overflow-x-auto no-scrollbar"
+      class="flex-1 min-w-0 flex items-center justify-start lg:justify-center overflow-x-auto no-scrollbar"
     >
       <slot name="studio-toolbar" />
     </div>

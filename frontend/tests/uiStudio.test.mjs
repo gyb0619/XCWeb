@@ -792,3 +792,33 @@ $('#btnLogin').addEventListener('click', handleLoginSubmit);
     )
   }
 })
+
+test('窄屏防裁切布局与 srcdocRevision 防白屏/防旧模板残影回归', async () => {
+  const workspaceSrc = fs.readFileSync(path.join(SRC_DIR, 'components/studio/UiStudioWorkspace.vue'), 'utf8')
+  assert.ok(workspaceSrc.includes('flex flex-row overflow-hidden bg-page text-main'), '外层工作区需始终横向排布，防止窄屏侧栏独占 100% 高度裁切右侧')
+  assert.equal(workspaceSrc.includes('flex-col lg:flex-row overflow-hidden bg-page text-main'), false)
+  assert.ok(workspaceSrc.includes('isFileSidebarCollapsed.value = true'), '进入窄屏时需自动收起左侧面板')
+
+  const sidebarSrc = fs.readFileSync(path.join(SRC_DIR, 'components/studio/UiFileSidebar.vue'), 'utf8')
+  assert.ok(sidebarSrc.includes('absolute inset-y-0 left-0 w-72 max-w-[85vw] z-40'), '窄屏展开态需转为悬浮抽屉层')
+
+  const canvasSrc = fs.readFileSync(path.join(SRC_DIR, 'components/studio/UiCanvasStage.vue'), 'utf8')
+  assert.ok(canvasSrc.includes(':key="store.srcdocRevision"'), 'iframe 需绑定 srcdocRevision 重建隔离合成层防止白屏或残影')
+  assert.equal(canvasSrc.includes('allow-same-origin'), false)
+
+  const { createPinia, setActivePinia } = await import('pinia')
+  const { useUiStudioStore } = await import('../src/stores/uiStudioStore.ts')
+  setActivePinia(createPinia())
+  const store = useUiStudioStore()
+  await store.loadTemplate('saas-landing', { isDark: true })
+  const revAfterLoad = store.srcdocRevision
+  assert.ok(revAfterLoad >= 1)
+  store.applyManualStyleChange({
+    selector: '.hero',
+    styles: { 'padding-top': '32px' },
+    recordSnapshot: false,
+  })
+  assert.equal(store.srcdocRevision, revAfterLoad, '手动调参不得触发 iframe 重建，保持零重载热更新')
+  await store.loadTemplate('metrics-dashboard', { isDark: true })
+  assert.ok(store.srcdocRevision > revAfterLoad, '切换模板重建 srcdoc 时必须递增 srcdocRevision')
+})

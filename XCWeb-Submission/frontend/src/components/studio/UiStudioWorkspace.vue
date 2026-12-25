@@ -380,6 +380,10 @@ let desktopMediaQuery: MediaQueryList | null = null
 
 function handleDesktopMediaChange(ev: MediaQueryListEvent) {
   isDesktopLayout.value = ev.matches
+  // 切入窄屏时自动收起左侧面板，避免抽屉覆盖预览画布
+  if (!ev.matches) {
+    isFileSidebarCollapsed.value = true
+  }
 }
 
 function clampLeftWidth(nextWidth: number): number {
@@ -483,6 +487,9 @@ onMounted(async () => {
   if (typeof window !== 'undefined') {
     desktopMediaQuery = window.matchMedia('(min-width: 1024px)')
     isDesktopLayout.value = desktopMediaQuery.matches
+    if (!isDesktopLayout.value) {
+      isFileSidebarCollapsed.value = true
+    }
     desktopMediaQuery.addEventListener('change', handleDesktopMediaChange)
   }
   window.addEventListener('keydown', handleGlobalUndoRedoKeydown)
@@ -505,8 +512,21 @@ onUnmounted(() => {
   <section
     ref="workspaceContainerRef"
     aria-label="XCWeb UI Studio 可视化精修工作台"
-    class="flex-1 min-w-0 h-full flex flex-col lg:flex-row overflow-hidden bg-page text-main"
+    class="relative flex-1 min-w-0 h-full flex flex-row overflow-hidden bg-page text-main"
   >
+    <!-- 窄屏展开侧栏时的底层占位轨与点击关闭遮罩，防止画布被挤压归零 -->
+    <div
+      v-if="!isDesktopLayout && !isFileSidebarCollapsed"
+      class="w-14 sm:w-16 h-full shrink-0"
+      aria-hidden="true"
+    />
+    <div
+      v-if="!isDesktopLayout && !isFileSidebarCollapsed"
+      class="lg:hidden absolute inset-0 z-30 bg-black/50 backdrop-blur-[1px]"
+      aria-hidden="true"
+      @click="isFileSidebarCollapsed = true"
+    />
+
     <!-- 左栏：与主对话 Sidebar 完全对齐的全高主站风格侧栏 -->
     <UiFileSidebar
       :collapsed="isFileSidebarCollapsed"
@@ -705,7 +725,7 @@ onUnmounted(() => {
       <!-- 主内容分栏：中栏画布 + 右栏检视器 -->
       <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         <!-- 中栏：沙箱实时预览主画布 -->
-        <div class="flex-1 min-w-0 min-h-[280px] flex flex-col overflow-hidden">
+        <div class="flex-1 min-w-0 min-h-[220px] flex flex-col overflow-hidden">
           <UiCanvasStage :is-resizing="resizingSide !== null" />
         </div>
 
@@ -734,7 +754,7 @@ onUnmounted(() => {
           data-studio-tour="inspector"
           aria-label="右侧调试与 AI 协同面板"
           :style="rightAsideStyle"
-          class="w-full lg:w-auto h-[44vh] lg:h-full border-t lg:border-t-0 lg:border-l border-subtle bg-card/85 backdrop-blur-xl flex flex-col min-h-0 shrink-0"
+          class="w-full lg:w-auto h-[36vh] min-h-[190px] max-h-[45vh] lg:h-full lg:max-h-none border-t lg:border-t-0 lg:border-l border-subtle bg-card/85 backdrop-blur-xl flex flex-col shrink-0"
         >
       <!-- 44px 与左侧/中央顶栏齐平的胶囊式 4 页签栏 -->
       <div

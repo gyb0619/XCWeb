@@ -133,6 +133,8 @@ export const useUiStudioStore = defineStore('uiStudio', () => {
   const compileError = ref<string | null>(null)
   const runtimeError = ref<string | null>(null)
   const compileRevision = ref<number>(0)
+  // 仅在 srcdoc 内容真正重建时递增，供画布 iframe 安全 remount 避免白屏/旧模板残影（不干扰盒模型零重载调参）
+  const srcdocRevision = ref<number>(0)
   const bridgeToken = ref<string>(createStudioBridgeToken())
   const hostIsDark = ref<boolean>(true)
 
@@ -349,6 +351,7 @@ export const useUiStudioStore = defineStore('uiStudio', () => {
     })
 
     compiledSrcdoc.value = res.srcdoc
+    srcdocRevision.value += 1
     dependencies.value = res.dependencies
     compileError.value = res.compileError
     runtimeError.value = null
@@ -1164,6 +1167,7 @@ ${cleanCode}
     compileError,
     runtimeError,
     compileRevision,
+    srcdocRevision,
     bridgeToken,
     hostIsDark,
     interactionMode,

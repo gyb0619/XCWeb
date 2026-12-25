@@ -113,15 +113,22 @@ watch(
   },
 )
 
-// srcdoc 重载前同步重置 pinnedOrigin，确保新一轮握手重新钉住隔离不透明 Origin
+// srcdoc 重建前同步重置 pinnedOrigin，配合 iframe :key remount 确保隔离握手与合成层全新绘制
 watch(
-  () => store.compiledSrcdoc,
+  () => [store.srcdocRevision, store.compiledSrcdoc],
   () => {
     isIframeReady.value = false
     messageVerifier.reset()
   },
   { flush: 'sync' },
 )
+
+function handleIframeLoad() {
+  // 某些受限 webview 重建 srcdoc 后可能晚一拍同步状态，确保主题与覆层能被安全补推
+  if (isIframeReady.value) {
+    syncAllStateToIframe()
+  }
+}
 
 watch(
   () => store.interactionMode,
@@ -417,18 +424,31 @@ onUnmounted(() => {
     >
       <!-- 视口尺寸自适应容器 -->
       <div
-        class="flex-1 min-h-[420px] flex flex-col rounded-2xl overflow-hidden border border-subtle bg-card shadow-2xl mx-auto"
+        class="relative flex-1 min-h-[220px] lg:min-h-[420px] flex flex-col rounded-2xl overflow-hidden border border-subtle shadow-2xl mx-auto"
+        :class="configStore.theme === 'light' ? 'bg-white' : 'bg-page'"
         :style="canvasFrameStyle"
       >
-        <!-- 隔离沙箱 iframe（严格禁用同源授权，拖动分栏条时临时关闭指针事件防吞拖） -->
+        <div
+          v-if="!store.compiledSrcdoc"
+          class="flex-1 flex items-center justify-center text-xs text-muted px-4 text-center"
+        >
+          正在准备隔离预览画布...
+        </div>
+        <!-- 隔离沙箱 iframe：按 srcdocRevision 强制重建防止 webview 留存空白或旧模板合成层，严禁开启同源权限 -->
         <iframe
+          v-else
+          :key="store.srcdocRevision"
           ref="iframeRef"
           title="UI Studio 隔离预览画布"
           :data-bridge-ready="isIframeReady ? '1' : '0'"
           :srcdoc="store.compiledSrcdoc"
           sandbox="allow-scripts allow-modals allow-forms"
-          class="w-full flex-1 border-0 bg-white"
-          :class="props.isResizing ? 'pointer-events-none' : ''"
+          class="w-full flex-1 border-0"
+          :class="[
+            props.isResizing ? 'pointer-events-none' : '',
+            configStore.theme === 'light' ? 'bg-white' : 'bg-page',
+          ]"
+          @load="handleIframeLoad"
         ></iframe>
       </div>
     </div>
