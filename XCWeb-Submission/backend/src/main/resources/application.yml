@@ -1,0 +1,79 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: xcweb-backend
+  main:
+    web-application-type: servlet
+  datasource:
+    url: jdbc:sqlite:${XCWEB_DB_PATH:xcweb.db}?journal_mode=WAL&busy_timeout=30000&foreign_keys=ON
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 4
+      minimum-idle: 1
+      connection-timeout: 30000
+      connection-init-sql: PRAGMA journal_mode=WAL; PRAGMA busy_timeout=30000; PRAGMA foreign_keys=ON;
+
+xcweb:
+  timezone: ${XCWEB_TIMEZONE:Asia/Shanghai}
+  security:
+    jwt-secret: ${XCWEB_JWT_SECRET:xcweb-electric-cyber-blue-hmac-sha256-secret-key-2026-xtreme-cognitive}
+    data-encryption-key: ${XCWEB_DATA_KEY:}
+    user-token-days: 7
+    guest-token-days: 30
+    init-demo-accounts: ${XCWEB_INIT_DEMO_ACCOUNTS:true}
+    auth-mode: ${XCWEB_AUTH_MODE:local}
+    allow-demo-switch: ${XCWEB_ALLOW_DEMO_SWITCH:true}
+    iam:
+      base-url: ${XCWEB_IAM_BASE_URL:}
+      project-name: ${XCWEB_IAM_PROJECT:XCWeb}
+      secret: ${INTERNAL_AUTH_SECRET:${XCWEB_IAM_SECRET:}}
+      timeout-ms: ${XCWEB_IAM_TIMEOUT_MS:6000}
+    admin-username: ${XCWEB_ADMIN_USERNAME:admin}
+    admin-password: ${XCWEB_ADMIN_PASSWORD:}
+    dev-username: ${XCWEB_DEV_USERNAME:developer}
+    dev-password: ${XCWEB_DEV_PASSWORD:}
+    demo-admin-fallback: ${XCWEB_DEMO_ADMIN_FALLBACK:Admin@2026}
+    demo-dev-fallback: ${XCWEB_DEMO_DEV_FALLBACK:Dev@2026}
+  quota:
+    guest-daily-limit: ${XCWEB_QUOTA_GUEST_DAILY_LIMIT:10}
+    guest-context-limit: ${XCWEB_QUOTA_GUEST_CONTEXT_LIMIT:4000}
+    user-daily-limit: ${XCWEB_QUOTA_USER_DAILY_LIMIT:50}
+    user-context-limit: ${XCWEB_QUOTA_USER_CONTEXT_LIMIT:16000}
+    ip-daily-limit: ${XCWEB_QUOTA_IP_DAILY_LIMIT:30}
+    token-issue-daily-limit: ${XCWEB_QUOTA_TOKEN_ISSUE_DAILY_LIMIT:5}
+  llm:
+    default-model: ${XCWEB_DEFAULT_MODEL:deepseek-flash}
+    connect-timeout-ms: ${XCWEB_LLM_CONNECT_TIMEOUT_MS:5000}
+    first-token-timeout-ms: ${XCWEB_LLM_FIRST_TOKEN_TIMEOUT_MS:60000}
+    default-max-tokens: ${XCWEB_LLM_DEFAULT_MAX_TOKENS:8192}
+    max-consecutive-failures: ${XCWEB_LLM_MAX_CONSECUTIVE_FAILURES:3}
+    allow-private-endpoints: ${XCWEB_ALLOW_PRIVATE_MODEL_URLS:false}
+    allow-user-env-import: ${XCWEB_ALLOW_USER_ENV_IMPORT:true}
+    proxy:
+      base-url: ${PROXY_BASE_URL:https://deepseekaiapi.caypt.com/v1}
+      token-secret: ${PROXY_TOKEN_SECRET:}
+      device-id: ${PROXY_DEVICE_ID:xcweb-node-01}
+    providers:
+      deepseek:
+        base-url: ${DEEPSEEK_BASE_URL:}
+        api-key: ${DEEPSEEK_API_KEY:}
+      siliconflow:
+        base-url: ${SILICONFLOW_BASE_URL:https://api.siliconflow.cn/v1}
+        api-key: ${SILICONFLOW_API_KEY:}
+      zhipu:
+        base-url: ${ZHIPU_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
+        api-key: ${ZHIPU_API_KEY:}
+      groq:
+        base-url: ${GROQ_BASE_URL:https://api.groq.com/openai/v1}
+        api-key: ${GROQ_API_KEY:}
+    models:
+      - id: deepseek-flash
+        name: DeepSeek
+        provider: DeepSeek
+        description: 默认 DeepSeek 试用模型（仅限日用量），本项目核心交互均基于此模型深度适配
+        supports-thinking: true
+        enabled: true
+        is-default: true
+        is-mock: false
