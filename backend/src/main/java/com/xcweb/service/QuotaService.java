@@ -66,8 +66,33 @@ public class QuotaService {
         if (request.getMessages() != null) {
             for (ChatCompletionRequest.ChatMessageDto msg : request.getMessages()) {
                 total += 4.0;
-                if (msg != null && msg.getContent() != null) {
-                    total += estimateStringTokens(msg.getContent());
+                if (msg == null || msg.getContent() == null) {
+                    continue;
+                }
+                if (msg.hasMultimodalBlocks()) {
+                    // 多模态数组按文本块与单图上限（DeepSeek 官方上限 1024 tokens/图）估算；assistant 侧图片会被上游剥离，不计入占用
+                    boolean allowVisual = !"assistant".equalsIgnoreCase(msg.getRole());
+                    for (Map<String, Object> block : msg.extractSanitizedContentBlocks(allowVisual)) {
+                        String type = String.valueOf(block.getOrDefault("type", ""));
+                        if ("text".equals(type)) {
+                            total += estimateStringTokens(String.valueOf(block.getOrDefault("text", "")));
+                        } else if ("image_url".equals(type)) {
+                            String detail = "auto";
+                            Object imgObj = block.get("image_url");
+                            if (imgObj instanceof Map<?, ?> m && m.get("detail") != null) {
+                                detail = String.valueOf(m.get("detail")).toLowerCase();
+                            }
+                            total += switch (detail) {
+                                case "low" -> 384.0;
+                                case "high", "original" -> 1024.0;
+                                default -> 512.0;
+                            };
+                        } else if ("file".equals(type)) {
+                            total += 512.0;
+                        }
+                    }
+                } else {
+                    total += estimateStringTokens(msg.extractTextContent());
                 }
             }
         }

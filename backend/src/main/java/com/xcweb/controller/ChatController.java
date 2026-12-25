@@ -3,6 +3,7 @@ package com.xcweb.controller;
 import com.xcweb.dto.ChatCompletionRequest;
 import com.xcweb.exception.ApiException;
 import com.xcweb.security.AuthPrincipal;
+import com.xcweb.security.SecurityConfig;
 import com.xcweb.service.ChatStreamService;
 import com.xcweb.service.QuotaService;
 import com.xcweb.util.ClientIpUtils;
@@ -16,6 +17,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.concurrent.CountDownLatch;
 
 @RestController
 @RequestMapping("/api/chat")
@@ -52,6 +55,8 @@ public class ChatController {
         httpResponse.setHeader("X-Accel-Buffering", "no");
         httpResponse.setCharacterEncoding("UTF-8");
 
-        return chatStreamService.streamChatCompletion(principal, clientIp, request);
+        Object latchAttr = httpRequest.getAttribute(SecurityConfig.ASYNC_RESPONSE_READY_LATCH);
+        CountDownLatch readyLatch = (latchAttr instanceof CountDownLatch cdl) ? cdl : null;
+        return chatStreamService.streamChatCompletion(principal, clientIp, request, readyLatch);
     }
 }

@@ -49,9 +49,13 @@ public class XcWebProperties {
 
     public static class Security {
         private String jwtSecret;
+        private String dataEncryptionKey = "";
         private int userTokenDays = 7;
         private int guestTokenDays = 30;
-        private boolean initDemoAccounts = true;
+        private boolean initDemoAccounts = false;
+        private String authMode = "s2s_iam";
+        private boolean allowDemoSwitch = false;
+        private Iam iam = new Iam();
         private String adminUsername = "admin";
         private String adminPassword = "";
         private String devUsername = "developer";
@@ -59,12 +63,61 @@ public class XcWebProperties {
         private String demoAdminFallback = "";
         private String demoDevFallback = "";
 
+        /**
+         * 规范化认证模式并判断是否为公网 S2S 统一认证模式（s2s_iam）。
+         */
+        public boolean isS2sIamMode() {
+            if (authMode == null) {
+                return false;
+            }
+            return "s2s_iam".equals(authMode.trim().toLowerCase().replace('-', '_'));
+        }
+
+        /**
+         * 判断当前运行期是否允许一键演示角色切换；公网 s2s_iam 模式下始终强制禁用。
+         */
+        public boolean isEffectiveDemoSwitchAllowed() {
+            return !isS2sIamMode() && allowDemoSwitch;
+        }
+
+        public String getAuthMode() {
+            return authMode;
+        }
+
+        public void setAuthMode(String authMode) {
+            this.authMode = authMode;
+        }
+
+        public boolean isAllowDemoSwitch() {
+            return allowDemoSwitch;
+        }
+
+        public void setAllowDemoSwitch(boolean allowDemoSwitch) {
+            this.allowDemoSwitch = allowDemoSwitch;
+        }
+
+        public Iam getIam() {
+            return iam;
+        }
+
+        public void setIam(Iam iam) {
+            this.iam = iam;
+        }
+
         public String getJwtSecret() {
             return jwtSecret;
         }
 
         public void setJwtSecret(String jwtSecret) {
             this.jwtSecret = jwtSecret;
+        }
+
+        public String getDataEncryptionKey() {
+            return dataEncryptionKey;
+        }
+
+        public void setDataEncryptionKey(String dataEncryptionKey) {
+            this.dataEncryptionKey = dataEncryptionKey;
         }
 
         public int getUserTokenDays() {
@@ -140,6 +193,48 @@ public class XcWebProperties {
         }
     }
 
+    /**
+     * S2S 代理式统一认证中心（Login.Server）连接配置，默认仅通过环境变量注入私密密钥。
+     */
+    public static class Iam {
+        private String baseUrl = "http://localhost:8790";
+        private String projectName = "XCWeb";
+        private String secret = "";
+        private int timeoutMs = 6000;
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getProjectName() {
+            return projectName;
+        }
+
+        public void setProjectName(String projectName) {
+            this.projectName = projectName;
+        }
+
+        public String getSecret() {
+            return secret;
+        }
+
+        public void setSecret(String secret) {
+            this.secret = secret;
+        }
+
+        public int getTimeoutMs() {
+            return timeoutMs;
+        }
+
+        public void setTimeoutMs(int timeoutMs) {
+            this.timeoutMs = timeoutMs;
+        }
+    }
+
     public static class Quota {
         private int guestDailyLimit = 10;
         private int guestContextLimit = 4000;
@@ -198,10 +293,14 @@ public class XcWebProperties {
     }
 
     public static class Llm {
-        private String defaultModel = "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B";
+        private String defaultModel = "deepseek-flash";
         private int connectTimeoutMs = 5000;
         private int firstTokenTimeoutMs = 8000;
+        private int defaultMaxTokens = 8192;
         private int maxConsecutiveFailures = 3;
+        private boolean allowPrivateEndpoints = false;
+        private boolean allowUserEnvImport = false;
+        private ProxyConfig proxy = new ProxyConfig();
         private Map<String, ProviderConfig> providers = new HashMap<>();
         private List<PresetModel> models = new ArrayList<>();
 
@@ -233,8 +332,40 @@ public class XcWebProperties {
             return maxConsecutiveFailures;
         }
 
+        public int getDefaultMaxTokens() {
+            return defaultMaxTokens;
+        }
+
+        public void setDefaultMaxTokens(int defaultMaxTokens) {
+            this.defaultMaxTokens = defaultMaxTokens;
+        }
+
         public void setMaxConsecutiveFailures(int maxConsecutiveFailures) {
             this.maxConsecutiveFailures = maxConsecutiveFailures;
+        }
+
+        public boolean isAllowPrivateEndpoints() {
+            return allowPrivateEndpoints;
+        }
+
+        public void setAllowPrivateEndpoints(boolean allowPrivateEndpoints) {
+            this.allowPrivateEndpoints = allowPrivateEndpoints;
+        }
+
+        public boolean isAllowUserEnvImport() {
+            return allowUserEnvImport;
+        }
+
+        public void setAllowUserEnvImport(boolean allowUserEnvImport) {
+            this.allowUserEnvImport = allowUserEnvImport;
+        }
+
+        public ProxyConfig getProxy() {
+            return proxy;
+        }
+
+        public void setProxy(ProxyConfig proxy) {
+            this.proxy = proxy != null ? proxy : new ProxyConfig();
         }
 
         public Map<String, ProviderConfig> getProviders() {
@@ -251,6 +382,36 @@ public class XcWebProperties {
 
         public void setModels(List<PresetModel> models) {
             this.models = models;
+        }
+    }
+
+    public static class ProxyConfig {
+        private String baseUrl = "https://deepseekaiapi.caypt.com/v1";
+        private String tokenSecret = "";
+        private String deviceId = "xcweb-node-01";
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getTokenSecret() {
+            return tokenSecret;
+        }
+
+        public void setTokenSecret(String tokenSecret) {
+            this.tokenSecret = tokenSecret;
+        }
+
+        public String getDeviceId() {
+            return deviceId;
+        }
+
+        public void setDeviceId(String deviceId) {
+            this.deviceId = deviceId;
         }
     }
 

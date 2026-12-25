@@ -35,6 +35,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @TestPropertySource(properties = {
         "spring.datasource.url=jdbc:sqlite:target/test-xcweb.db?journal_mode=WAL&busy_timeout=5000",
+        "xcweb.security.auth-mode=local",
+        "xcweb.security.allow-demo-switch=true",
+        "xcweb.security.init-demo-accounts=true",
         "xcweb.security.admin-username=admin_test",
         "xcweb.security.admin-password=AdminTestPassword!2026",
         "xcweb.security.dev-username=dev_test",
@@ -66,6 +69,8 @@ class XcWebBackendIntegrationTests {
         jdbcTemplate.update("DELETE FROM messages");
         jdbcTemplate.update("DELETE FROM conversations");
         jdbcTemplate.update("DELETE FROM users WHERE role = 'user'");
+        jdbcTemplate.update("DELETE FROM model_states WHERE model_id != 'deepseek-flash'");
+        jdbcTemplate.update("UPDATE model_states SET deleted = 0, enabled = 1, is_default = 1 WHERE model_id = 'deepseek-flash'");
     }
 
     @Test
@@ -285,32 +290,197 @@ class XcWebBackendIntegrationTests {
     void testAdminModelManagementAndSecurityBoundaries() throws Exception {
         String adminToken = loginHelper("admin_test", "AdminTestPassword!2026");
 
-        // 5a. Admin can view all preset models
+        // 5a. Admin can view initial preset model (only deepseek-flash)
         mockMvc.perform(get("/api/admin/models")
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.models.length()").value(5));
+                .andExpect(jsonPath("$.models.length()").value(1))
+                .andExpect(jsonPath("$.models[0].id").value("deepseek-flash"));
 
-        // 5b. Can set glm-4-flash as default model
-        mockMvc.perform(put("/api/admin/models/glm-4-flash")
+        // 5b. Unauthenticated cannot add/manage models; guest/user can add a NEW custom model (cannot overwrite presets)
+        mockMvc.perform(get("/api/models/manage"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/models")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("id", "unauth-model"))))
+                .andExpect(status().isUnauthorized());
+
+        // Guest is forbidden from adding models; formal USER can add a NEW custom model (cannot overwrite presets)
+        String guestModelToken = issueGuestTokenHelper("fp_main_add_model_123456", "10.0.0.92");
+        mockMvc.perform(post("/api/models")
+                        .header("Authorization", "Bearer " + guestModelToken)
+                        .header("X-Fingerprint", "fp_main_add_model_123456")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "id", "guest-should-fail",
+                                "name", "Guest Fail",
+                                "provider", "Custom",
+                                "baseUrl", "https://custom-endpoint.example.com/v1"
+                        ))))
+                .andExpect(status().isForbidden());
+
+        // Security boundaries: forged tokens rejected, unauth writes rejected
+        mockMvc.perform(get("/api/sandbox/cpp/status")
+                        .header("Authorization", "Bearer guest_offline_forged")
+                        .header("X-Fingerprint", "fp_forged_123456"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/admin/quota/overview")
+                        .header("Authorization", "Bearer demo_jwt_admin_forged"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/tools")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"unauth_t\",\"description\":\"x\",\"handlerCode\":\"return 1;\"}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/suggestions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"unauth s\"}"))
+                .andExpect(status().isUnauthorized());
+
+        MvcResult regUserARes = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "model_user_main",
+                                "email", "model_user_main@xcweb.local",
+                                "password", "StrongPass!2026"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String formalUserToken = String.valueOf(
+                objectMapper.readValue(regUserARes.getResponse().getContentAsString(), Map.class).get("token")
+        );
+
+        MvcResult regUserBRes = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "model_user_main_b",
+                                "email", "model_user_main_b@xcweb.local",
+                                "password", "StrongPass!2026"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String userBToken = String.valueOf(
+                objectMapper.readValue(regUserBRes.getResponse().getContentAsString(), Map.class).get("token")
+        );
+
+        // User A creates a private model -> encrypted at rest, hidden from User B
+        MvcResult privRes = mockMvc.perform(post("/api/models")
+                        .header("Authorization", "Bearer " + formalUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "id", "priv-main-model",
+                                "name", "Main Priv A",
+                                "provider", "Custom",
+                                "baseUrl", "https://custom-endpoint.example.com/v1",
+                                "apiKey", "sk-main-priv-secret-8888",
+                                "isDefault", true
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isPrivate").value(true))
+                .andExpect(jsonPath("$.isDefault").value(false))
+                .andReturn();
+        String privId = String.valueOf(
+                objectMapper.readValue(privRes.getResponse().getContentAsString(), Map.class).get("id")
+        );
+        String rawDbKey = jdbcTemplate.queryForObject(
+                "SELECT api_key FROM model_states WHERE model_id = ?",
+                String.class,
+                privId
+        );
+        org.junit.jupiter.api.Assertions.assertTrue(rawDbKey != null && rawDbKey.startsWith("ENC_DB_V1:"));
+        mockMvc.perform(put("/api/models/" + privId)
+                        .header("Authorization", "Bearer " + userBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"hack\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/models/test")
+                        .header("Authorization", "Bearer " + formalUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"baseUrl\":\"http://127.0.0.1:8080/v1\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_BASE_URL"));
+        mockMvc.perform(delete("/api/models?id=" + privId)
+                        .header("Authorization", "Bearer " + formalUserToken))
+                .andExpect(status().isOk());
+
+        // Public /api/models defaults allowUserEnvImport=false in main public s2s_iam repo
+        mockMvc.perform(get("/api/models"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.allowUserEnvImport").value(false));
+
+        // Regular USER is forbidden from reading/importing server env keys or using ENC_ENV tokens by default
+        mockMvc.perform(get("/api/models/env-keys")
+                        .header("Authorization", "Bearer " + formalUserToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/models/import-env")
+                        .header("Authorization", "Bearer " + formalUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("consent", true))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/models")
+                        .header("Authorization", "Bearer " + formalUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "id", "env-blocked-main",
+                                "provider", "DeepSeek",
+                                "baseUrl", "https://api.deepseek.com/v1",
+                                "apiKey", "ENC_ENV:DEEPSEEK_API_KEY:dummy_cipher_payload"
+                        ))))
+                .andExpect(status().isForbidden());
+
+        // Case-insensitive duplicate email registration rejected
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "case_main_1",
+                                "email", "CaseMain@Demo.Local",
+                                "password", "StrongPass!2026"
+                        ))))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", "case_main_2",
+                                "email", "casemain@demo.local",
+                                "password", "StrongPass!2026"
+                        ))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("USER_ALREADY_EXISTS"));
+
+        // Admin adds global custom model with slash in ID
+        mockMvc.perform(post("/api/models")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "id", "custom/test-slash-model",
+                                "name", "Test Slash Model",
+                                "provider", "Custom",
+                                "baseUrl", "https://custom-endpoint.example.com/v1",
+                                "enabled", true
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value("custom/test-slash-model"))
+                .andExpect(jsonPath("$.isPrivate").value(false));
+
+        mockMvc.perform(put("/api/admin/models/custom/test-slash-model")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("enabled", true, "isDefault", true))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value("glm-4-flash"))
+                .andExpect(jsonPath("$.id").value("custom/test-slash-model"))
                 .andExpect(jsonPath("$.isDefault").value(true));
 
-        // Restore default to deepseek-ai/DeepSeek-R1-Distill-Qwen-7B (testing slash in modelId path!)
-        mockMvc.perform(put("/api/admin/models/deepseek-ai/DeepSeek-R1-Distill-Qwen-7B")
+        // Restore default to deepseek-flash
+        mockMvc.perform(put("/api/admin/models/deepseek-flash")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("enabled", true, "isDefault", true))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value("deepseek-ai/DeepSeek-R1-Distill-Qwen-7B"))
+                .andExpect(jsonPath("$.id").value("deepseek-flash"))
                 .andExpect(jsonPath("$.isDefault").value(true));
 
-        // 5c. All users can configure custom apiKey or endpoint for built-in model
-        mockMvc.perform(put("/api/models/glm-4-flash")
+        // 5c. Admin configures custom apiKey or endpoint for custom model
+        mockMvc.perform(put("/api/models/custom/test-slash-model")
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "enabled", true,
@@ -318,12 +488,13 @@ class XcWebBackendIntegrationTests {
                                 "baseUrl", "https://custom-endpoint.example.com/v1"
                         ))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value("glm-4-flash"))
+                .andExpect(jsonPath("$.id").value("custom/test-slash-model"))
                 .andExpect(jsonPath("$.hasApiKey").value(true));
 
-        // 5d. System environment variable import requires explicit user consent
+        // 5d. System environment variable import requires admin role + explicit user consent
         // Without consent -> 400 Bad Request (CONSENT_REQUIRED)
         mockMvc.perform(post("/api/models/import-env")
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("consent", false))))
                 .andExpect(status().isBadRequest())
@@ -331,19 +502,22 @@ class XcWebBackendIntegrationTests {
 
         // With explicit user consent -> 200 OK
         mockMvc.perform(post("/api/models/import-env")
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("consent", true))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.consentGranted").value(true));
 
-        // 5e. Add, Manage, and Delete Model capabilities
-        mockMvc.perform(get("/api/models/manage"))
+        // 5e. Add, Manage, and Delete Model capabilities (admin only for manage/delete)
+        mockMvc.perform(get("/api/models/manage")
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.models").isArray());
 
         // Add model
         mockMvc.perform(post("/api/models")
+                        .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "id", "custom-model-qa-test",
@@ -356,14 +530,16 @@ class XcWebBackendIntegrationTests {
                 .andExpect(jsonPath("$.id").value("custom-model-qa-test"));
 
         // Delete model
-        mockMvc.perform(delete("/api/models?id=custom-model-qa-test"))
+        mockMvc.perform(delete("/api/models?id=custom-model-qa-test")
+                        .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
-        // Public /api/models succeeds even if client sends stale/invalid token
+        // Public /api/models succeeds even if client sends stale/invalid token, without masked apiKey
         mockMvc.perform(get("/api/models")
                         .header("Authorization", "Bearer invalid_stale_token_test"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.models[0].apiKey").doesNotExist());
 
         // 5f. Admin quota overview dashboard
         mockMvc.perform(get("/api/admin/quota/overview")
@@ -550,6 +726,22 @@ class XcWebBackendIntegrationTests {
                 .andExpect(jsonPath("$.used").value(1))
                 .andExpect(jsonPath("$.limit").value(50))
                 .andExpect(jsonPath("$.tokensUsedToday").value(1000));
+    }
+
+    @Test
+    @DisplayName("8. 本地默认认证模式校验：/api/auth/mode 返回 local，禁用邮箱验证码接口")
+    void testLocalAuthModeCapabilities() throws Exception {
+        mockMvc.perform(get("/api/auth/mode"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authMode").value("local"))
+                .andExpect(jsonPath("$.requiresEmailCode").value(false))
+                .andExpect(jsonPath("$.allowDemoSwitch").value(true));
+
+        mockMvc.perform(post("/api/auth/send-code")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"test@local.test\",\"type\":\"register\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("UNSUPPORTED_IN_LOCAL_MODE"));
     }
 
     private String issueGuestTokenHelper(String fp, String ip) throws Exception {

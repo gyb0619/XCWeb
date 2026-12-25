@@ -10,7 +10,7 @@ spring:
     url: jdbc:sqlite:${XCWEB_DB_PATH:xcweb.db}?journal_mode=WAL&busy_timeout=30000&foreign_keys=ON
     driver-class-name: org.sqlite.JDBC
     hikari:
-      maximum-pool-size: 1
+      maximum-pool-size: 4
       minimum-idle: 1
       connection-timeout: 30000
       connection-init-sql: PRAGMA journal_mode=WAL; PRAGMA busy_timeout=30000; PRAGMA foreign_keys=ON;
@@ -19,15 +19,23 @@ xcweb:
   timezone: ${XCWEB_TIMEZONE:Asia/Shanghai}
   security:
     jwt-secret: ${XCWEB_JWT_SECRET:xcweb-electric-cyber-blue-hmac-sha256-secret-key-2026-xtreme-cognitive}
+    data-encryption-key: ${XCWEB_DATA_KEY:}
     user-token-days: 7
     guest-token-days: 30
-    init-demo-accounts: ${XCWEB_INIT_DEMO_ACCOUNTS:true}
+    init-demo-accounts: ${XCWEB_INIT_DEMO_ACCOUNTS:false}
+    auth-mode: ${XCWEB_AUTH_MODE:s2s_iam}
+    allow-demo-switch: ${XCWEB_ALLOW_DEMO_SWITCH:false}
+    iam:
+      base-url: ${XCWEB_IAM_BASE_URL:http://localhost:8790}
+      project-name: ${XCWEB_IAM_PROJECT:XCWeb}
+      secret: ${INTERNAL_AUTH_SECRET:${XCWEB_IAM_SECRET:}}
+      timeout-ms: ${XCWEB_IAM_TIMEOUT_MS:6000}
     admin-username: ${XCWEB_ADMIN_USERNAME:admin}
     admin-password: ${XCWEB_ADMIN_PASSWORD:}
     dev-username: ${XCWEB_DEV_USERNAME:developer}
     dev-password: ${XCWEB_DEV_PASSWORD:}
-    demo-admin-fallback: ${XCWEB_DEMO_ADMIN_FALLBACK:}
-    demo-dev-fallback: ${XCWEB_DEMO_DEV_FALLBACK:}
+    demo-admin-fallback: ${XCWEB_DEMO_ADMIN_FALLBACK:Admin@2026}
+    demo-dev-fallback: ${XCWEB_DEMO_DEV_FALLBACK:Dev@2026}
   quota:
     guest-daily-limit: ${XCWEB_QUOTA_GUEST_DAILY_LIMIT:10}
     guest-context-limit: ${XCWEB_QUOTA_GUEST_CONTEXT_LIMIT:4000}
@@ -36,11 +44,21 @@ xcweb:
     ip-daily-limit: ${XCWEB_QUOTA_IP_DAILY_LIMIT:30}
     token-issue-daily-limit: ${XCWEB_QUOTA_TOKEN_ISSUE_DAILY_LIMIT:5}
   llm:
-    default-model: ${XCWEB_DEFAULT_MODEL:deepseek-ai/DeepSeek-R1-Distill-Qwen-7B}
+    default-model: ${XCWEB_DEFAULT_MODEL:deepseek-flash}
     connect-timeout-ms: ${XCWEB_LLM_CONNECT_TIMEOUT_MS:5000}
-    first-token-timeout-ms: ${XCWEB_LLM_FIRST_TOKEN_TIMEOUT_MS:8000}
+    first-token-timeout-ms: ${XCWEB_LLM_FIRST_TOKEN_TIMEOUT_MS:60000}
+    default-max-tokens: ${XCWEB_LLM_DEFAULT_MAX_TOKENS:8192}
     max-consecutive-failures: ${XCWEB_LLM_MAX_CONSECUTIVE_FAILURES:3}
+    allow-private-endpoints: ${XCWEB_ALLOW_PRIVATE_MODEL_URLS:false}
+    allow-user-env-import: ${XCWEB_ALLOW_USER_ENV_IMPORT:false}
+    proxy:
+      base-url: ${PROXY_BASE_URL:https://deepseekaiapi.caypt.com/v1}
+      token-secret: ${PROXY_TOKEN_SECRET:}
+      device-id: ${PROXY_DEVICE_ID:xcweb-node-01}
     providers:
+      deepseek:
+        base-url: ${PROXY_BASE_URL:https://deepseekaiapi.caypt.com/v1}
+        api-key: ${DEEPSEEK_API_KEY:}
       siliconflow:
         base-url: ${SILICONFLOW_BASE_URL:https://api.siliconflow.cn/v1}
         api-key: ${SILICONFLOW_API_KEY:}
@@ -51,43 +69,11 @@ xcweb:
         base-url: ${GROQ_BASE_URL:https://api.groq.com/openai/v1}
         api-key: ${GROQ_API_KEY:}
     models:
-      - id: deepseek-ai/DeepSeek-R1-Distill-Qwen-7B
-        name: DeepSeek-R1-Distill-Qwen-7B
-        provider: SiliconFlow
-        description: 默认主力推理模型，支持深度思考思维链输出
+      - id: deepseek-flash
+        name: DeepSeek
+        provider: DeepSeek
+        description: 默认 DeepSeek 试用模型（仅限日用量），本项目核心交互均基于此模型深度适配
         supports-thinking: true
         enabled: true
         is-default: true
         is-mock: false
-      - id: Qwen/Qwen2.5-7B-Instruct
-        name: Qwen2.5-7B-Instruct
-        provider: SiliconFlow
-        description: 硅基流动免费通用对话模型，均衡高效
-        supports-thinking: false
-        enabled: true
-        is-default: false
-        is-mock: false
-      - id: glm-4-flash
-        name: GLM-4-Flash
-        provider: ZhipuAI
-        description: 智谱 AI 免费高速模型，长文分析与快速问答备用
-        supports-thinking: false
-        enabled: true
-        is-default: false
-        is-mock: false
-      - id: llama-3.3-70b-versatile
-        name: Llama-3.3-70B-Versatile
-        provider: Groq
-        description: Groq Cloud 超低延迟推理，适合代码编写与即时问答
-        supports-thinking: false
-        enabled: true
-        is-default: false
-        is-mock: false
-      - id: mock-cognitive-core
-        name: XCWeb Cognitive Mock Core
-        provider: BuiltInMock
-        description: 无需网络与 Key，内置模拟深度思考、Agent 工具链与流式输出
-        supports-thinking: true
-        enabled: true
-        is-default: false
-        is-mock: true

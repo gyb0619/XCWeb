@@ -33,13 +33,19 @@ public class TokenService {
     }
 
     public IssuedToken issueUserToken(Long userId, String username, String email, String role) {
+        return issueUserToken(userId, username, username, email, role);
+    }
+
+    public IssuedToken issueUserToken(Long userId, String username, String nickname, String email, String role) {
         long now = System.currentTimeMillis();
         long expiresAt = now + Duration.ofDays(properties.getSecurity().getUserTokenDays()).toMillis();
+        String safeNickname = (nickname == null || nickname.isBlank()) ? username : nickname.trim();
 
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("sub", "user:" + userId);
         claims.put("userId", userId);
         claims.put("username", username);
+        claims.put("nickname", safeNickname);
         claims.put("email", email);
         claims.put("role", role);
         claims.put("iat", now / 1000);
@@ -67,17 +73,7 @@ public class TokenService {
         if (token == null || token.isBlank()) {
             return null;
         }
-        if (token.startsWith("demo_jwt_") && properties.getSecurity().isInitDemoAccounts()) {
-            String[] demoParts = token.split("_");
-            if (demoParts.length >= 3) {
-                String demoRole = demoParts[2].toLowerCase();
-                if ("user".equals(demoRole) || "admin".equals(demoRole) || "dev".equals(demoRole)) {
-                    long uid = "admin".equals(demoRole) ? 1L : ("dev".equals(demoRole) ? 2L : 101L);
-                    String uname = "admin".equals(demoRole) ? "admin" : ("dev".equals(demoRole) ? "developer" : "demo_user");
-                    return new AuthPrincipal(uid, uname, uname + "@xcweb.ai", null, null, demoRole, System.currentTimeMillis() + 86_400_000L);
-                }
-            }
-        }
+        // 拒绝任何未签名的 demo_jwt_* 令牌，演示切换须经 /api/auth/demo-switch 签发正式 HMAC-SHA256 JWT
         String[] parts = token.split("\\.");
         if (parts.length != 3) {
             return null;
@@ -119,11 +115,13 @@ public class TokenService {
             } else {
                 Number userIdNum = (Number) claims.get("userId");
                 String username = (String) claims.get("username");
+                String rawNick = claims.get("nickname") != null ? String.valueOf(claims.get("nickname")).trim() : "";
+                String safeNickname = rawNick.isBlank() ? username : rawNick;
                 String email = (String) claims.get("email");
                 if (userIdNum == null || username == null) {
                     return null;
                 }
-                return new AuthPrincipal(userIdNum.longValue(), username, email, null, null, role.toLowerCase(), expiresAtMs);
+                return new AuthPrincipal(userIdNum.longValue(), username, safeNickname, email, null, null, role.toLowerCase(), expiresAtMs);
             }
         } catch (Exception e) {
             return null;

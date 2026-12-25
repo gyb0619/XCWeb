@@ -57,12 +57,14 @@ public class DatabaseInitializer implements ApplicationRunner {
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username VARCHAR(50) UNIQUE NOT NULL,
+                nickname VARCHAR(100),
                 email VARCHAR(100) UNIQUE,
                 password_hash VARCHAR(255) NOT NULL,
                 role VARCHAR(20) NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin', 'dev')),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
             """);
+        ensureColumnExists("users", "nickname", "VARCHAR(100)");
 
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS guest_sessions (
@@ -137,6 +139,33 @@ public class DatabaseInitializer implements ApplicationRunner {
             );
             """);
 
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS daily_suggestions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content TEXT UNIQUE NOT NULL,
+                created_by VARCHAR(64),
+                created_at BIGINT NOT NULL
+            );
+            """);
+
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS custom_tools (
+                id VARCHAR(64) PRIMARY KEY,
+                name VARCHAR(64) UNIQUE NOT NULL,
+                title VARCHAR(100) NOT NULL,
+                description TEXT NOT NULL,
+                params_hint TEXT,
+                handler_code TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                owner_user_id INTEGER,
+                is_public INTEGER NOT NULL DEFAULT 0,
+                created_by VARCHAR(64),
+                created_at BIGINT NOT NULL
+            );
+            """);
+        ensureColumnExists("custom_tools", "owner_user_id", "INTEGER");
+        ensureColumnExists("custom_tools", "is_public", "INTEGER DEFAULT 0");
+
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_conversations_user_updated ON conversations(user_id, updated_at);");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at);");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_guest_fp ON guest_sessions(fingerprint_hash);");
@@ -166,6 +195,8 @@ public class DatabaseInitializer implements ApplicationRunner {
         ensureColumnExists("model_states", "is_mock", "INTEGER DEFAULT 0");
         ensureColumnExists("model_states", "is_custom", "INTEGER DEFAULT 0");
         ensureColumnExists("model_states", "deleted", "INTEGER DEFAULT 0");
+        ensureColumnExists("model_states", "owner_user_id", "INTEGER");
+        ensureColumnExists("model_states", "upstream_model_id", "VARCHAR(120)");
     }
 
     private void ensureColumnExists(String tableName, String columnName, String columnType) {
@@ -195,7 +226,8 @@ public class DatabaseInitializer implements ApplicationRunner {
             String defaultApiKey = "";
             if (properties.getLlm().getProviders() != null) {
                 String key = provider != null ? provider.toLowerCase() : "";
-                if (key.contains("silicon")) key = "siliconflow";
+                if (key.contains("deepseek")) key = "deepseek";
+                else if (key.contains("silicon")) key = "siliconflow";
                 else if (key.contains("zhipu") || key.contains("bigmodel")) key = "zhipu";
                 else if (key.contains("groq")) key = "groq";
                 XcWebProperties.ProviderConfig pCfg = properties.getLlm().getProviders().get(key);
@@ -233,7 +265,7 @@ public class DatabaseInitializer implements ApplicationRunner {
                         provider = CASE WHEN provider IS NULL OR provider = '' THEN ? ELSE provider END,
                         base_url = CASE WHEN base_url IS NULL OR base_url = '' THEN ? ELSE base_url END,
                         description = CASE WHEN description IS NULL OR description = '' THEN ? ELSE description END,
-                        supports_thinking = COALESCE(supports_thinking, ?),
+                        supports_thinking = ?,
                         is_mock = COALESCE(is_mock, ?)
                     WHERE model_id = ?
                     """,
@@ -252,15 +284,29 @@ public class DatabaseInitializer implements ApplicationRunner {
     private void initPrivilegedAccounts() {
         XcWebProperties.Security sec = properties.getSecurity();
 
+        if ("xcweb-electric-cyber-blue-hmac-sha256-secret-key-2026-xtreme-cognitive".equals(sec.getJwtSecret())) {
+            log.warn("[SECURITY NOTICE] 当前使用默认内置 JWT 密钥，生产部署请通过环境变量 XCWEB_JWT_SECRET 注入自定义高强度密钥。");
+        }
+
+        boolean s2sIam = sec.isS2sIamMode();
         String adminUsername = sec.getAdminUsername();
-        String adminSecret = resolveAccountSecret(sec.getAdminPassword(), sec.getDemoAdminFallback(), sec.isInitDemoAccounts());
-        upsertPrivilegedAccount(adminUsername, adminUsername + "@xcweb.local", adminSecret, "admin");
+        if (!s2sIam || (sec.getAdminPassword() != null && !sec.getAdminPassword().isBlank())) {
+            String adminSecret = resolveAccountSecret(sec.getAdminPassword(), sec.getDemoAdminFallback(), !s2sIam && sec.isInitDemoAccounts());
+            upsertPrivilegedAccount(adminUsername, adminUsername + "@xcweb.local", adminSecret, "admin");
+        }
 
         String devUsername = sec.getDevUsername();
-        String devSecret = resolveAccountSecret(sec.getDevPassword(), sec.getDemoDevFallback(), sec.isInitDemoAccounts());
-        upsertPrivilegedAccount(devUsername, devUsername + "@xcweb.local", devSecret, "dev");
+        if (!s2sIam || (sec.getDevPassword() != null && !sec.getDevPassword().isBlank())) {
+            String devSecret = resolveAccountSecret(sec.getDevPassword(), sec.getDemoDevFallback(), !s2sIam && sec.isInitDemoAccounts());
+            upsertPrivilegedAccount(devUsername, devUsername + "@xcweb.local", devSecret, "dev");
+        }
 
-        log.info("XCWeb privileged accounts initialized [admin='{}', dev='{}']", adminUsername, devUsername);
+        if (!s2sIam && sec.isInitDemoAccounts()) {
+            upsertPrivilegedAccount("demo_user", "demo_user@xcweb.local", "User@2026", "user");
+        }
+
+        log.info("XCWeb privileged accounts initialized [authMode='{}', admin='{}', dev='{}', demoAccounts={}]",
+                s2sIam ? "s2s_iam" : "local", adminUsername, devUsername, !s2sIam && sec.isInitDemoAccounts());
     }
 
     private String resolveAccountSecret(String configuredSecret, String fallbackSecret, boolean allowFallback) {

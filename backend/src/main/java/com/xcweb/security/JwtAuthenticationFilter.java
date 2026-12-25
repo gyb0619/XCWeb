@@ -45,16 +45,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String token = authHeader.substring(7).trim();
         AuthPrincipal principal = tokenService.parseAndVerify(token);
-        if (principal == null && token.startsWith("guest_offline_")) {
-            String reqFp = request.getHeader("X-Fingerprint");
-            if (reqFp != null && !reqFp.isBlank()) {
-                String cleanFp = reqFp.trim();
-                String gid = "guest_" + cleanFp.substring(0, Math.min(12, cleanFp.length()));
-                principal = new AuthPrincipal(null, gid, null, gid, cleanFp, "guest", System.currentTimeMillis() + 86_400_000L);
-            }
-        }
         if (principal == null) {
-            if (isPublicPath(request.getRequestURI())) {
+            if (isPublicPath(request)) {
                 filterChain.doFilter(request, response);
                 return;
             }
@@ -66,7 +58,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             String requestFingerprint = request.getHeader("X-Fingerprint");
             if (requestFingerprint == null || requestFingerprint.isBlank()
                     || !requestFingerprint.trim().equals(principal.fingerprintHash())) {
-                if (isPublicPath(request.getRequestURI())) {
+                if (isPublicPath(request)) {
                     filterChain.doFilter(request, response);
                     return;
                 }
@@ -95,7 +87,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             boolean revoked = revokedNum != null && revokedNum.intValue() != 0;
 
             if (revoked || !dbFp.equals(principal.fingerprintHash())) {
-                if (isPublicPath(request.getRequestURI())) {
+                if (isPublicPath(request)) {
                     filterChain.doFilter(request, response);
                     return;
                 }
@@ -119,9 +111,23 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         filterChain.doFilter(request, response);
     }
 
-    private boolean isPublicPath(String uri) {
-        if (uri == null) return false;
-        return uri.startsWith("/api/models") || uri.startsWith("/api/auth/");
+    private boolean isPublicPath(HttpServletRequest request) {
+        if (request == null || request.getRequestURI() == null) {
+            return false;
+        }
+        String uri = request.getRequestURI();
+        if (uri.startsWith("/api/auth/")) {
+            return true;
+        }
+        // 仅对公开只读 GET 接口容忍客户端残留过期令牌，写操作与管理接口一律严格校验
+        if ("GET".equalsIgnoreCase(request.getMethod())) {
+            return "/api/models".equals(uri)
+                    || "/api/tools".equals(uri)
+                    || "/api/suggestions".equals(uri)
+                    || "/api/skills".equals(uri)
+                    || uri.startsWith("/api/skills/");
+        }
+        return false;
     }
 
     private void writeErrorResponse(HttpServletResponse response, int status, String code, String message) throws IOException {

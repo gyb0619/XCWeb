@@ -2,6 +2,9 @@ package com.xcweb.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -16,17 +19,26 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.firewall.HttpFirewall;
 import org.springframework.security.web.firewall.StrictHttpFirewall;
+import org.springframework.security.web.header.HeaderWriterFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.OncePerRequestFilter;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
+
+    /**
+     * 用于协调 SSE 异步线程与安全响应头过滤器退出时机，杜绝 MockMvc/Servlet 容器并发写响应头竞争。
+     */
+    public static final String ASYNC_RESPONSE_READY_LATCH = "xcweb.async.response.ready.latch";
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final ObjectMapper objectMapper;
@@ -45,8 +57,24 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers("/api/auth/guest", "/api/auth/register", "/api/auth/login", "/api/auth/demo-switch").permitAll()
-                        .requestMatchers("/api/models", "/api/models/**").permitAll()
+                        .requestMatchers("/api/auth/guest", "/api/auth/register", "/api/auth/login",
+                                "/api/auth/demo-switch", "/api/auth/mode", "/api/auth/send-code",
+                                "/api/auth/reset-password", "/api/auth/refresh-token").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/models").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/models/proxy-usage").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/models/env-keys").hasAnyRole("USER", "ADMIN", "DEV")
+                        .requestMatchers(HttpMethod.POST, "/api/models/import-env").hasAnyRole("USER", "ADMIN", "DEV")
+                        .requestMatchers(HttpMethod.POST, "/api/models/restore-presets").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/models/manage").hasAnyRole("USER", "ADMIN", "DEV")
+                        .requestMatchers(HttpMethod.POST, "/api/models", "/api/models/test").hasAnyRole("USER", "ADMIN", "DEV")
+                        .requestMatchers(HttpMethod.PUT, "/api/models", "/api/models/**").hasAnyRole("USER", "ADMIN", "DEV")
+                        .requestMatchers(HttpMethod.DELETE, "/api/models", "/api/models/**").hasAnyRole("USER", "ADMIN", "DEV")
+                        .requestMatchers("/api/models/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/suggestions", "/api/suggestions/**").permitAll()
+                        .requestMatchers("/api/suggestions", "/api/suggestions/**").hasAnyRole("USER", "ADMIN", "DEV")
+                        .requestMatchers(HttpMethod.GET, "/api/tools", "/api/tools/**").permitAll()
+                        .requestMatchers("/api/tools", "/api/tools/**").hasAnyRole("USER", "ADMIN", "DEV")
+                        .requestMatchers(HttpMethod.GET, "/api/skills", "/api/skills/**").permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/dev/**").hasRole("DEV")
                         .requestMatchers("/api/sync/**").hasAnyRole("USER", "ADMIN", "DEV")
@@ -73,6 +101,20 @@ public class SecurityConfig {
                             )));
                         })
                 )
+                .addFilterBefore(new OncePerRequestFilter() {
+                    @Override
+                    protected void doFilterInternal(HttpServletRequest request,
+                                                    HttpServletResponse response,
+                                                    FilterChain filterChain) throws ServletException, IOException {
+                        CountDownLatch readyLatch = new CountDownLatch(1);
+                        request.setAttribute(ASYNC_RESPONSE_READY_LATCH, readyLatch);
+                        try {
+                            filterChain.doFilter(request, response);
+                        } finally {
+                            readyLatch.countDown();
+                        }
+                    }
+                }, HeaderWriterFilter.class)
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();

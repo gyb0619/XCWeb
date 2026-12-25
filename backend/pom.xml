@@ -13,7 +13,7 @@
 
     <groupId>com.xcweb</groupId>
     <artifactId>xcweb-backend</artifactId>
-    <version>1.0.0</version>
+    <version>2.0.0</version>
     <name>xcweb-backend</name>
     <description>XCWeb (Xtreme Cognitive Web) Standalone Spring Boot 4.1.1 Backend</description>
 
